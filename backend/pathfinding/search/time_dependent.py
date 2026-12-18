@@ -1,0 +1,472 @@
+"""Time-dependent route search: every label carries an exact arrival time.
+
+What an edge costs depends on when it is entered: fog exposure, time-dependent
+speeds and timed closures. So a cheaper label at a road state does not make a
+dearer one there redundant. The dearer one may arrive later, after a fog
+patch ahead has cleared. Vehicles never wait on the road; departure-time
+choice is a separate step (P6).
+
+Labels are ``(state, arrival time, cost)``, where a state is an edge as in
+``static`` (needed for turn restrictions). They are generated lazily, in
+order of cost plus an admissible lower bound (A*), with deterministic ties.
+The bound comes from reverse Dijkstra searches over the loaded graph with
+every constraint relaxed: remaining drive time (also used to enforce the
+horizon early) and the time and distance terms of J; exposure counts as zero.
+Arrival timestamps are never rounded; ``evaluate_route`` replays a result to
+the same times and cost.
+
+Labels at one state are merged according to ``time_resolution_s``:
+
+``0``        exact: only labels arriving at the same instant merge, keeping
+             the cheaper one. Optimal within the bounds below; can be slow.
+``d > 0``    bucketed (APPROXIMATE; default 60 s): one label per state per ``d``-second
+             window of arrival time, the cheapest. Two arrivals a few seconds
+             apart can face different fog, so this can miss the optimum; the
+             result reports how many such merges happened.
+``inf``      node-only: one label per state. Wrong when costs depend on time;
+             kept as a comparison baseline.
+
+When nothing depends on the clock (no exposure weight, time-invariant speeds,
+no timed closures) every arrival at a state has the same future, so one label
+per state is exact and the search reduces to static A*. Under a horizon this
+also needs the cheapest label to be the earliest, i.e. no distance weight.
+
+Delay loops are forbidden by default. A route may pass a node again only to
+leave it in a direction that was not permitted at its previous pass (a turn
+restriction, one-way or the U-turn rule forced it round), and never turns
+back over its origin road. So it can turn round where it must, but cannot
+drive round a block or out and back to wait for fog to clear; waiting belongs
+at the origin (departure-time choice). Because of this history rule, merging
+two labels that arrive at the same instant can in principle drop one whose
+history would have allowed a better continuation; the oracle tests check this.
+
+Bounds: ``max_duration_s`` (horizon from departure, e.g. a detour cap over
+the fastest route), ``max_labels_per_state`` and ``max_labels``, and a wall
+clock ``timeout_s``. Hitting a label cap or the timeout is reported as
+truncation. Optimality is only claimed within the loaded graph, the snap
+candidates and these bounds.
+"""
+
+import heapq
+import math
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal, Mapping, Sequence
+
+from ..costs import ObjectiveWeights, ReferenceScales
+from ..feasibility import FeasibilityPolicy
+from ..forecast import ExposureEvaluator
+from ..graph import RoadGraph
+from ..schemas import Coordinate, EdgeId, PathResult, RoadEdge, Snap
+from ..travel_time import TravelTimeProvider
+from ..traversal import path_length_m
+from .context import SearchContext, TimedFeasibility  # noqa: F401  (re-exported)
+from .static import ENTERED, GOAL, START
+
+DEFAULT_TIME_RESOLUTION_S = 60.0
+
+UnknownExposurePolicy = Literal["avoid", "penalize"]
+
+
+@dataclass(frozen=True)
+class TimeDependentStats:
+    mode: str                 # exact | bucketed | node-only | time-invariant
+    time_resolution_s: float
+    expanded: int             # labels taken from the queue and expanded
+    pushed: int
+    labels: int               # distinct (state, time key) labels created
+    max_labels_at_state: int
+    approximate_merges: int   # labels dropped for another with a different arrival time
+    pruned_horizon: int       # past the horizon, or cannot reach the destination
+    pruned_loops: int         # extensions that would drive an optional loop
+    unknown_exposure_edges: int  # traversals whose exposure was unknown
+    truncated: bool           # a label cap or the timeout cut the search short
+    seconds: float            # search only; excludes graph loading and snapping
+
+    @property
+    def exact(self) -> bool:
+        """No approximation or truncation affected this search."""
+        return not self.truncated and (self.mode in ("exact", "time-invariant") or not self.approximate_merges)
+
+
+@dataclass(frozen=True)
+class TimeDependentRoute:
+    path: PathResult
+    cost: float | None        # J(P), the normalised objective; None without a route
+    departure: datetime       # UTC
+    arrival: datetime | None  # UTC
+    stats: TimeDependentStats
+
+
+def _is_twin(edge: RoadEdge, other: RoadEdge) -> bool:
+    """The same road driven the other way (not a parallel road)."""
+    return other.id.u == edge.id.v and other.id.v == edge.id.u and other.way_ids == edge.way_ids
+
+
+def _loop_exits(context: SearchContext, label: "_Label", node: int) -> set | None:
+    """Exits from ``node`` this route may not take because it could already
+    have taken them when it last passed ``node`` (``None``: first pass).
+
+    A route may come back to a node only to leave it in a way that was not
+    permitted before (turn restriction, one-way, U-turn rule): turning round,
+    never waiting.
+    """
+    previous = label.previous_pass(node)
+    if previous is None:
+        return None
+    incoming = context.graph.edges[previous.parent.edge]
+    return {o.id for o in context.view.successors(incoming, context.at(previous.t))}
+
+
+CHECKPOINT = 32  # labels store their passed nodes every this many edges
+
+
+class _Label:
+    """One partial route: immutable once pushed, so its history never changes."""
+
+    __slots__ = ("g", "t", "parent", "edge", "kind", "snap", "node", "depth", "nodes", "first")
+
+    def __init__(self, g, t, parent, edge, kind, snap, node, depth, nodes):
+        self.g, self.t, self.parent = g, t, parent  # cost, seconds since departure
+        self.edge, self.kind, self.snap = edge, kind, snap
+        self.node = node      # node passed to enter ``edge`` (None for START and GOAL)
+        self.depth = depth
+        self.nodes = nodes    # {node: label that passed it}, at checkpoints only
+        self.first = self if parent is None else parent.first  # the START label
+
+    def previous_pass(self, node: int) -> "_Label | None":
+        """The most recent label on this route that left ``node``, if any."""
+        label = self
+        while label is not None:
+            if label.node == node:
+                return label
+            if label.nodes is not None:
+                return label.nodes.get(node)
+            label = label.parent
+        return None
+
+    def path_nodes(self) -> dict:
+        collected, label = [], self
+        while label.nodes is None:
+            if label.node is not None:
+                collected.append(label)
+            label = label.parent
+        out = dict(label.nodes)
+        for passed in reversed(collected):
+            out[passed.node] = passed
+        return out
+
+    def edges(self) -> list[EdgeId]:
+        out, label = [], self
+        while label is not None:
+            if label.kind != GOAL:
+                out.append(label.edge)
+            label = label.parent
+        out.reverse()
+        return out
+
+    def origin(self) -> Snap:
+        return self.first.snap
+
+
+class _Search:
+    def __init__(self, context: SearchContext, weights, scales, resolution, max_duration_s,
+                 max_labels_per_state, max_labels, deadline, unknown_exposure,
+                 unknown_penalty_per_s, forbid_loops, edge_factors):
+        self.context, self.graph = context, context.graph
+        self.view = context.view
+        self.w_time = weights.time / scales.time_s
+        self.w_dist = weights.distance / scales.distance_m
+        self.w_exp = weights.exposure / scales.exposure
+        self.resolution = resolution
+        self.max_duration_s = max_duration_s
+        self.max_labels_per_state, self.max_labels, self.deadline = max_labels_per_state, max_labels, deadline
+        self.unknown_exposure, self.unknown_penalty_per_s = unknown_exposure, unknown_penalty_per_s
+        self.edge_factors = edge_factors or {}
+        self.counters = dict(expanded=0, pushed=0, labels=0, max_labels_at_state=0,
+                             approximate_merges=0, pruned_horizon=0, pruned_loops=0,
+                             unknown_exposure_edges=0)
+        self.truncated = False
+        self.forbid_loops = forbid_loops
+
+    def time_key(self, t: float):
+        if self.resolution == 0:
+            return t
+        if math.isinf(self.resolution):
+            return 0
+        return math.floor(t / self.resolution)
+
+    def traverse(self, edge: RoadEdge, t: float, a: float, b: float):
+        """(cost, seconds) for driving ``edge`` from ``a`` to ``b`` entering at ``t``,
+        or ``None`` if its exposure is unknown and unknown edges are avoided."""
+        duration = self.context.duration(edge, t, a, b)
+        cost = self.cost(edge, t, a, b, duration)
+        return None if cost is None else (cost, duration)
+
+    def cost(self, edge: RoadEdge, t: float, a: float, b: float, duration: float):
+        """Objective cost of a traversal lasting ``duration``, or ``None`` (avoided unknown)."""
+        cost = self.w_time * duration + self.w_dist * (b - a) * edge.length_m
+        if self.w_exp:
+            exposure = self.context.exposure_cost(edge, t, a, b, duration)
+            if exposure is not None:
+                cost += self.w_exp * exposure
+            else:
+                self.counters["unknown_exposure_edges"] += 1
+                if self.unknown_exposure == "avoid":
+                    return None
+                cost += self.w_exp * self.unknown_penalty_per_s * duration
+        factor = self.edge_factors.get(edge.id)
+        if factor is not None:
+            cost *= factor
+        return cost
+
+    def run(self, origins: Sequence[Snap], destinations: Sequence[Snap]):
+        graph, counters = self.graph, self.counters
+        goals = {s.edge_id: s for s in destinations}
+        check_loops = self.forbid_loops
+        seconds_left, metres_left = self.context.lower_bounds(destinations)
+        w_time, w_dist = self.w_time, self.w_dist
+        timed = self.view.timed  # timed closures need the clock time of each node pass
+        # Penalised searches get a bound that includes the penalties: far
+        # tighter than the plain one along the penalised roads.
+        cost_left = (self.context.weighted_bound(destinations, w_time, w_dist, self.edge_factors,
+                                                 seconds_left, self.max_duration_s)
+                     if self.edge_factors else None)
+
+        best: dict[tuple, _Label] = {}  # (edge, kind, time key) -> current label
+        per_state: dict[tuple, int] = {}
+        heap: list = []
+        seq = 0
+
+        def push(key, label: _Label, f: float) -> None:
+            nonlocal seq
+            current = best.get(key)
+            if current is not None:
+                if label.t != current.t:
+                    counters["approximate_merges"] += 1
+                if (label.g, label.t) >= (current.g, current.t):
+                    return
+            else:
+                state = key[:2]
+                count = per_state.get(state, 0)
+                if count >= self.max_labels_per_state or counters["labels"] >= self.max_labels:
+                    self.truncated = True
+                    return
+                per_state[state] = count + 1
+                counters["labels"] += 1
+                counters["max_labels_at_state"] = max(counters["max_labels_at_state"], count + 1)
+            best[key] = label
+            heapq.heappush(heap, (f, label.g, label.t, seq, key, label))
+            seq += 1
+            counters["pushed"] += 1
+
+        for snap in origins:
+            # The road behind the origin counts as passed, unless the destination
+            # lies behind the origin on this same road (then going round is needed).
+            label = _Label(0.0, 0.0, None, snap.edge_id, START, snap, None, 0, {})
+            push((snap.edge_id, START, self.time_key(0.0)), label, 0.0)
+
+        while heap:
+            if counters["expanded"] % 1024 == 0 and (time.perf_counter() > self.deadline or self.context.cancelled()):
+                self.truncated = True
+                return None
+            _, _, _, _, key, label = heapq.heappop(heap)
+            if best.get(key) is not label:
+                continue  # superseded
+            if label.kind == GOAL:
+                return label
+            counters["expanded"] += 1
+            g, t = label.g, label.t
+            edge = graph.edges[label.edge]
+            begin = label.snap.fraction if label.kind == START else 0.0
+
+            goal = goals.get(label.edge)
+            if goal is not None and goal.fraction >= begin:
+                seconds = self.context.duration(edge, t, begin, goal.fraction)
+                if t + seconds <= self.max_duration_s:  # horizon first: exposure only if it can count
+                    c = self.cost(edge, t, begin, goal.fraction, seconds)
+                    if c is not None:
+                        g_goal = g + c
+                        push((label.edge, GOAL, 0),
+                             _Label(g_goal, t + seconds, label, label.edge, GOAL, goal, None, label.depth + 1, None),
+                             g_goal)
+
+            seconds = self.context.duration(edge, t, begin, 1.0)
+            t_end = t + seconds
+            node = edge.id.v
+            remaining = seconds_left.get(node)
+            if remaining is None or t_end + remaining > self.max_duration_s:
+                counters["pruned_horizon"] += 1
+                continue
+            c = self.cost(edge, t, begin, 1.0, seconds)
+            if c is None:
+                continue
+            g_end = g + c
+            if cost_left is None:
+                f = g_end + w_time * remaining + w_dist * metres_left[node]
+            else:
+                f = g_end + cost_left[node]
+            at = self.context.at(t_end) if timed else None
+            t_key = self.time_key(t_end)
+            depth = label.depth + 1
+            blocked = _loop_exits(self.context, label, node) if check_loops else None
+            for nxt in self.view.successors(edge, at):
+                if check_loops and ((blocked is not None and nxt.id in blocked)
+                                    or _is_twin(graph.edges[label.first.edge], nxt)):
+                    counters["pruned_loops"] += 1  # optional loop, or back over the origin road
+                    continue
+                child = _Label(g_end, t_end, label, nxt.id, ENTERED, None, node, depth, None)
+                if depth % CHECKPOINT == 0:
+                    child.nodes = child.path_nodes()
+                push((nxt.id, ENTERED, t_key), child, f)
+        return None
+
+
+def time_dependent_route(
+    graph: RoadGraph,
+    policy: FeasibilityPolicy,
+    origin: Coordinate,
+    destination: Coordinate,
+    departure: datetime,
+    travel_time: TravelTimeProvider,
+    exposure: ExposureEvaluator,
+    weights: ObjectiveWeights,
+    scales: ReferenceScales,
+    *,
+    max_snap_m: float = 250.0,
+    origin_tiers: Sequence[Sequence[Snap]] | None = None,
+    destination_tiers: Sequence[Sequence[Snap]] | None = None,
+    **options,
+) -> TimeDependentRoute:
+    """One-off search; builds a ``SearchContext`` and calls ``search_route``.
+
+    Use ``search_route`` with a shared context to run several searches.
+    """
+    context = SearchContext(graph, policy, travel_time, exposure, departure, origin, destination,
+                            max_snap_m=max_snap_m, origin_tiers=origin_tiers,
+                            destination_tiers=destination_tiers)
+    return search_route(context, weights, scales, **options)
+
+
+def search_route(
+    context: SearchContext,
+    weights: ObjectiveWeights,
+    scales: ReferenceScales,
+    *,
+    time_resolution_s: float = DEFAULT_TIME_RESOLUTION_S,
+    max_duration_s: float | None = None,
+    max_labels_per_state: int = 256,
+    max_labels: int = 5_000_000,
+    timeout_s: float = 60.0,
+    unknown_exposure: UnknownExposurePolicy = "avoid",
+    unknown_penalty_per_s: float | None = None,
+    allow_loops: bool = False,
+    edge_factors: Mapping[EdgeId, float] | None = None,
+) -> TimeDependentRoute:
+    """Least-``J`` feasible route from the context's origin at its departure.
+
+    ``J`` uses ``weights`` and ``scales`` exactly as ``costs.objective`` does,
+    summed edge by edge. The default ``time_resolution_s`` of 60 s is the
+    bucketed approximation; pass 0 for the exact search. With
+    ``unknown_exposure="avoid"`` (default) edges whose exposure is unknown are
+    not driven when exposure is weighted; ``"penalize"`` charges
+    ``unknown_penalty_per_s`` exposure units per second on them instead.
+    Either way the route's replayed exposure stays unknown.
+
+    Unless ``allow_loops``, a route passes a node again only to leave it in a
+    direction not permitted at its previous pass, and never turns back over
+    its origin road: a loop driven only to let fog clear is waiting in
+    disguise, and waiting belongs at the origin (departure-time choice).
+
+    ``edge_factors`` (each >= 1) multiply the cost of listed edges; used to
+    steer away from earlier routes when generating alternatives. The returned
+    ``cost`` then includes those penalties.
+    """
+    graph, start = context.graph, context.start
+    if not (time_resolution_s >= 0):
+        raise ValueError("time_resolution_s must be >= 0")
+    if unknown_exposure not in ("avoid", "penalize"):
+        raise ValueError(f"unknown exposure policy {unknown_exposure}")
+    if unknown_exposure == "penalize" and not (
+        unknown_penalty_per_s is not None and 0 <= unknown_penalty_per_s < math.inf
+    ):
+        raise ValueError("penalize needs a finite, nonnegative unknown_penalty_per_s")
+    if edge_factors and any(not 1 <= f < math.inf for f in edge_factors.values()):
+        raise ValueError("edge factors must be finite and >= 1")
+    if max_duration_s is None:
+        if weights.time == 0 and weights.distance == 0:
+            raise ValueError("an exposure-only objective needs max_duration_s (zero-cost loops)")
+        max_duration_s = math.inf
+
+    time_invariant = (
+        weights.exposure == 0
+        and context.travel_time_invariant
+        and not context.timed_closures
+        # Under a horizon, the cheapest label must also be the earliest:
+        and (math.isinf(max_duration_s) or weights.distance == 0)
+    )
+    if time_invariant:
+        mode, resolution = "time-invariant", math.inf
+    elif time_resolution_s == 0:
+        mode, resolution = "exact", 0.0
+    elif math.isinf(time_resolution_s):
+        mode, resolution = "node-only", math.inf
+    else:
+        mode, resolution = "bucketed", float(time_resolution_s)
+
+    began = time.perf_counter()
+    search = _Search(context, weights, scales, resolution, max_duration_s, max_labels_per_state,
+                     max_labels, began + timeout_s, unknown_exposure, unknown_penalty_per_s or 0.0,
+                     not allow_loops, edge_factors)
+
+    def finish(path: PathResult, cost=None, arrival=None) -> TimeDependentRoute:
+        stats = TimeDependentStats(mode, resolution, **search.counters, truncated=search.truncated,
+                                   seconds=time.perf_counter() - began)
+        return TimeDependentRoute(path, cost, start, arrival, stats)
+
+    origin_tiers, destination_tiers = context.origin_tiers, context.destination_tiers
+    if not origin_tiers:
+        return finish(PathResult("origin_snap_failed"))
+    if not destination_tiers:
+        return finish(PathResult("destination_snap_failed"))
+
+    pairs = sorted(
+        (o[0].distance_m + d[0].distance_m, i, j)
+        for i, o in enumerate(origin_tiers)
+        for j, d in enumerate(destination_tiers)
+    )
+    for _, i, j in pairs:
+        if (i, j) in context.dead_pairs or context.trapped(i, j):
+            continue
+        before = dict(search.counters)
+        found = search.run(origin_tiers[i], destination_tiers[j])
+        if found is None:
+            if search.truncated:
+                break
+            # With static feasibility and nothing pruned for reasons that depend on
+            # the route taken, exhausting the search proves the pair unreachable.
+            if not context.timed_closures and all(
+                    search.counters[k] == before[k]
+                    for k in ("pruned_horizon", "unknown_exposure_edges", "pruned_loops")):
+                context.dead_pairs.add((i, j))
+            continue
+        edges = found.edges()
+        origin_snap, destination_snap = found.origin(), found.snap
+        cost, arrival_s = found.g, found.t
+        warnings = set(graph.metadata.get("warnings", ()))
+        if i or j:
+            warnings.add("nearest road unreachable (connectivity, limits or unknown exposure);"
+                         " snapped to a farther road")
+        if mode == "bucketed":
+            warnings.add(f"approximate: time-bucketed search ({resolution:g} s buckets,"
+                         f" {search.counters['approximate_merges']} merges); may not be optimal")
+        if search.truncated:
+            warnings.add("search truncated by label or time limits; may not be optimal")
+        if mode == "node-only":
+            warnings.add("node-only labels; not valid for time-dependent costs")
+        path = PathResult("ok", tuple(edges), origin_snap, destination_snap,
+                          path_length_m(graph, edges, origin_snap, destination_snap), tuple(sorted(warnings)))
+        return finish(path, cost, start + timedelta(seconds=arrival_s))
+    status = "truncated" if search.truncated else "no_route"
+    return finish(PathResult(status, warnings=tuple(graph.metadata.get("warnings", ()))))

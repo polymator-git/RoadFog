@@ -22,3 +22,15 @@ dist/
 # Python test/cache
 .pytest_cache/
 .mypy_cache/
+
+# FogRoute data lives outside the repo (FOGROUTE_DATA_DIR); never commit it
+*.pbf
+*.poly
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.building
+*.part
+*.graphml
+backend/data/

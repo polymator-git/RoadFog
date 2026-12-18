@@ -1,0 +1,317 @@
+"""Route alternatives: fastest, shortest, lowest-exposure and balanced candidates.
+
+All searches share one ``SearchContext`` (graph, feasibility cache, lower
+bounds, exposure cache). The steps:
+
+1. Fastest route, minimising drive time only. It is the baseline: it sets the
+   reference scales of J and the detour limit, and it is always returned.
+2. Within the detour limit: balanced (the caller's weights), lowest
+   exposure (exposure, time as tie-break) and shortest (distance, time as
+   tie-break). When the balanced route has exactly zero exposure and the
+   weights make that provably sufficient (see ``_balanced_is_lowest``), it
+   is also the lowest-exposure route and that search is skipped.
+3. Optional extras for diversity: the balanced search again, with the cost of
+   every road already used multiplied by ``1 + penalty``; these searches use
+   a lower bound that includes the penalties (``SearchContext.weighted_bound``).
+   Optional Pareto search (``pareto_routes``) adds its frontier as candidates.
+4. Every candidate is replayed independently with ``evaluate_route``: it must
+   be feasible at its entry times and within the detour limit, or it is
+   rejected. Its reported metrics come from the replay, not from the search.
+5. Candidates driving the same roads are merged (roles combined). One that
+   overlaps an accepted route by more than ``max_overlap`` of the shorter
+   route's length, or is dominated on (time, distance, exposure) by one, is
+   rejected with the reason recorded. The lowest-exposure route is exempt from
+   the overlap filter; if dominated, its role passes to the dominating route.
+
+This is a candidate generator. Weighted searches find supported points of the
+trade-off only, and the default 60 s time buckets are approximate; neither
+guarantees every Pareto-optimal route. Results say so. Exposure comes from
+whatever evaluator the context holds; with the mocks it means nothing about
+real fog, and it is never a probability.
+"""
+
+import time
+from dataclasses import dataclass, field, replace
+
+from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, RouteMetrics, objective
+from .evaluation import RouteEvaluation, evaluate_route
+from .schemas import EdgeId, PathResult
+from .search.context import SearchContext
+from .search.multiobjective import pareto_routes
+from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
+
+TIE_BREAK = 1e-3  # weight of time in the shortest and lowest-exposure searches
+ROLE_ORDER = ("fastest", "lowest_exposure", "balanced", "shortest", "alternative", "pareto")
+
+
+@dataclass(frozen=True)
+class Preferences:
+    weights: ObjectiveWeights = ObjectiveWeights(time=1.0, exposure=1.0)  # balanced
+    detour: DetourBounds = DetourBounds(max_extra_ratio=0.25)
+    exposure_ref: float | None = None   # R_ref; default: the fastest route's exposure
+    time_resolution_s: float = DEFAULT_TIME_RESOLUTION_S
+    max_overlap: float = 0.8            # share of the shorter route's length
+    extra_alternatives: int = 2
+    penalty: float = 0.5                # cost factor 1 + penalty on roads already used
+    pareto: bool = False
+    pareto_resolution_s: float = DEFAULT_TIME_RESOLUTION_S
+    search_timeout_s: float = 60.0
+    extra_timeout_s: float = 15.0       # penalised searches have looser bounds; cap them harder
+    total_timeout_s: float = 180.0
+
+    def __post_init__(self):
+        if not 0 < self.max_overlap <= 1:
+            raise ValueError("max_overlap must be in (0, 1]")
+        if self.penalty <= 0 or self.extra_alternatives < 0:
+            raise ValueError("penalty must be positive and extra_alternatives nonnegative")
+        if self.detour.max_extra_s is None and self.detour.max_extra_ratio is None:
+            raise ValueError("a detour bound is required (it bounds the time-dependent search)")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    roles: tuple[str, ...]
+    path: PathResult
+    evaluation: RouteEvaluation          # independent replay
+    objective: Objective                 # J under the balanced weights
+    approximate: bool                    # search was bucketed or truncated
+    search_s: float
+    extra_s: float = 0.0                 # versus the fastest route
+    extra_m: float = 0.0
+    exposure_change: float | None = None
+    explanation: str = ""
+
+    @property
+    def metrics(self) -> RouteMetrics:
+        return self.evaluation.metrics
+
+    @property
+    def vector(self) -> tuple[float, float, float | None]:
+        m = self.metrics
+        return (m.drive_s, m.length_m, m.exposure)
+
+
+@dataclass(frozen=True)
+class Rejection:
+    role: str
+    reason: str
+    metrics: RouteMetrics | None = None
+
+
+@dataclass(frozen=True)
+class AlternativesResult:
+    status: str                          # ok | no_route | origin_snap_failed | ...
+    candidates: tuple[Candidate, ...]    # fastest first
+    rejected: tuple[Rejection, ...]
+    scales: ReferenceScales | None
+    horizon_s: float | None
+    timings: dict = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
+
+
+def overlap(a: RouteEvaluation, b: RouteEvaluation) -> float:
+    """Length driven on the same directed roads, as a share of the shorter route."""
+    mine: dict[EdgeId, float] = {}
+    for t in a.traversals:
+        mine[t.edge_id] = mine.get(t.edge_id, 0.0) + t.length_m
+    theirs: dict[EdgeId, float] = {}
+    for t in b.traversals:
+        theirs[t.edge_id] = theirs.get(t.edge_id, 0.0) + t.length_m
+    shared = sum(min(length, theirs[e]) for e, length in mine.items() if e in theirs)
+    shorter = min(a.metrics.length_m, b.metrics.length_m)
+    return 1.0 if shorter <= 0 else min(1.0, shared / shorter)
+
+
+def _dominates(a: Candidate, b: Candidate, tolerance: float = 1e-6) -> bool:
+    va, vb = a.vector, b.vector
+    if va[2] is None or vb[2] is None:
+        return False  # unknown exposure cannot be compared
+    return (all(x <= y + tolerance for x, y in zip(va, vb))
+            and any(x < y - tolerance for x, y in zip(va, vb)))
+
+
+def _explain(c: Candidate, units: str) -> str:
+    if "fastest" in c.roles:
+        base = "fastest feasible route (baseline)"
+    else:
+        base = f"+{c.extra_s / 60:.1f} min, {c.extra_m / 1000:+.1f} km vs fastest"
+    m = c.metrics
+    if m.exposure is None:
+        exposure = f"exposure unknown ({m.exposure_status})"
+    elif c.exposure_change is None or "fastest" in c.roles:
+        exposure = f"exposure {m.exposure:.0f} {units}"
+    else:
+        exposure = f"exposure {m.exposure:.0f} {units} ({c.exposure_change:+.0f})"
+    note = "; approximate search" if c.approximate else ""
+    return f"{' + '.join(c.roles)}: {base}; {exposure}{note}"
+
+
+def _balanced_is_lowest(result, weights: ObjectiveWeights, replay) -> bool:
+    if result is None or result.path.status != "ok" or result.stats.truncated:
+        return False
+    if weights.distance != 0 or weights.exposure * TIE_BREAK > weights.time:
+        return False
+    return replay(result.path).metrics.exposure == 0
+
+
+def generate_alternatives(context: SearchContext, preferences: Preferences = Preferences()) -> AlternativesResult:
+    prefs = preferences
+    began = time.perf_counter()
+    deadline = began + prefs.total_timeout_s
+    timings: dict = {}
+    rejected: list[Rejection] = []
+    warnings: set[str] = set()
+
+    def budget(cap: float = prefs.search_timeout_s) -> float:
+        if context.cancelled():
+            return 0.0
+        return max(0.0, min(cap, deadline - time.perf_counter()))
+
+    def replay(path: PathResult) -> RouteEvaluation:
+        return evaluate_route(context.graph, path, context.start, context.travel_time,
+                              context.exposure, policy=context.policy)
+
+    # 1. Baseline: fastest by drive time (exact when nothing else depends on the clock).
+    time_only = ObjectiveWeights(time=1.0)
+    unit = ReferenceScales(1.0, 1.0, 1.0)
+    fastest = search_route(context, time_only, unit, time_resolution_s=prefs.time_resolution_s,
+                           timeout_s=budget())
+    timings["fastest_s"] = round(fastest.stats.seconds, 3)
+    if fastest.path.status != "ok":
+        return AlternativesResult(fastest.path.status, (), (), None, None, timings, fastest.path.warnings)
+    base_eval = replay(fastest.path)
+    if not base_eval.valid:
+        raise AssertionError(f"fastest route failed verification: {base_eval.problems}")
+    base = base_eval.metrics
+    exposure_ref = prefs.exposure_ref
+    if exposure_ref is None:
+        exposure_ref = base.exposure if base.exposure else 1.0
+        if base.exposure is None:
+            warnings.add("fastest route has unknown exposure; exposure scale set to 1")
+    scales = ReferenceScales.from_baseline(base, exposure_ref)
+    horizon = max(prefs.detour.limit_s(base), 1.0)  # a trip whose ends snap together still gets a horizon
+    warnings.update(fastest.path.warnings)
+
+    raw: list[tuple[str, object]] = [("fastest", fastest)]
+    profiles = [
+        ("lowest_exposure", ObjectiveWeights(time=TIE_BREAK, exposure=1.0)),
+        ("balanced", prefs.weights),
+        ("shortest", ObjectiveWeights(time=TIE_BREAK, distance=1.0)),
+    ]
+    # Balanced first: when its route has no exposure at all and its weights
+    # rank time above exposure-equivalent time (no distance weight, and
+    # exposure * TIE_BREAK <= time), it is also the least-exposure route:
+    # a route with less J_low would have less J_balanced too. Then the
+    # lowest-exposure search is skipped.
+    done: dict = {}
+    for role, weights in (profiles[1], profiles[0], profiles[2]):
+        if role == "lowest_exposure" and base.exposure == 0:
+            done[role] = fastest  # the fastest route is already clear
+            continue
+        if role == "lowest_exposure" and _balanced_is_lowest(done.get("balanced"), prefs.weights, replay):
+            done[role] = done["balanced"]
+            timings["lowest_exposure_s"] = 0.0
+            continue
+        result = search_route(context, weights, scales, time_resolution_s=prefs.time_resolution_s,
+                              max_duration_s=horizon, timeout_s=budget())
+        timings[f"{role}_s"] = round(result.stats.seconds, 3)
+        done[role] = result
+    raw.extend((role, done[role]) for role, _ in profiles)
+
+    # 3. Penalty-based extras steer away from roads already used.
+    used: set[EdgeId] = set()
+    for _, r in raw:
+        if r.path.status == "ok":
+            used.update(r.path.edges)
+    for k in range(prefs.extra_alternatives):
+        if budget() <= 0:
+            warnings.add("time budget exhausted before all alternatives were searched")
+            break
+        factors = {e: 1.0 + prefs.penalty for e in used}
+        result = search_route(context, prefs.weights, scales, time_resolution_s=prefs.time_resolution_s,
+                              max_duration_s=horizon, timeout_s=budget(prefs.extra_timeout_s),
+                              edge_factors=factors)
+        timings[f"alternative_{k + 1}_s"] = round(result.stats.seconds, 3)
+        raw.append(("alternative", result))
+        if result.path.status == "ok":
+            used.update(result.path.edges)
+
+    pareto_paths = []
+    if prefs.pareto and budget() > 0:
+        front = pareto_routes(context, max_duration_s=horizon, time_resolution_s=prefs.pareto_resolution_s,
+                              timeout_s=budget())
+        timings["pareto_s"] = round(front.stats.seconds, 3)
+        warnings.update(w for w in front.warnings if "Pareto" in w)
+        pareto_paths = [(r.path, not front.stats.exact) for r in front.routes]
+
+    # 4. Independent verification.
+    verified: list[Candidate] = []
+
+    def add(role: str, path: PathResult, approximate: bool, seconds: float) -> None:
+        evaluation = replay(path)
+        if evaluation.problems:
+            rejected.append(Rejection(role, f"failed verification: {evaluation.problems[0]}", evaluation.metrics))
+            return
+        if evaluation.metrics.drive_s > horizon + 1e-6:
+            rejected.append(Rejection(role, "exceeds the detour limit", evaluation.metrics))
+            return
+        verified.append(Candidate((role,), path, evaluation, objective(evaluation.metrics, prefs.weights, scales),
+                                  approximate, seconds))
+
+    for role, result in raw:
+        if result.path.status != "ok":
+            rejected.append(Rejection(role, f"no route ({result.path.status})"))
+            continue
+        approximate = not result.stats.exact or any(w.startswith("approximate") for w in result.path.warnings)
+        add(role, result.path, approximate, result.stats.seconds)
+    for path, approximate in pareto_paths:
+        add("pareto", path, approximate, 0.0)
+
+    # 5. Merge identical routes, then filter by dominance and overlap.
+    accepted: list[Candidate] = []
+    for cand in verified:
+        twin = next((i for i, a in enumerate(accepted) if a.path.edges == cand.path.edges), None)
+        if twin is not None:
+            a = accepted[twin]
+            if cand.roles[0] not in a.roles:
+                accepted[twin] = replace(a, roles=a.roles + cand.roles, approximate=a.approximate or cand.approximate)
+            continue
+        accepted.append(cand)
+
+    kept: list[Candidate] = []
+    order = sorted(accepted, key=lambda c: (min(ROLE_ORDER.index(r) for r in c.roles), c.metrics.drive_s))
+    for cand in order:
+        if "fastest" not in cand.roles:
+            better = next((k for k in kept if _dominates(k, cand)), None)
+            if better is not None:
+                rejected.append(Rejection("/".join(cand.roles), f"dominated by {'/'.join(better.roles)}",
+                                          cand.metrics))
+                if "lowest_exposure" in cand.roles:  # the dominating route has no more exposure
+                    i = kept.index(better)
+                    kept[i] = replace(better, roles=better.roles + ("lowest_exposure",))
+                continue
+            close = max(((overlap(cand.evaluation, k.evaluation), k) for k in kept), key=lambda x: x[0],
+                        default=(0.0, None))
+            # The lowest-exposure route is always offered, however similar.
+            if close[0] > prefs.max_overlap and "lowest_exposure" not in cand.roles:
+                rejected.append(Rejection("/".join(cand.roles),
+                                          f"{close[0]:.0%} overlap with {'/'.join(close[1].roles)}", cand.metrics))
+                continue
+        kept.append(cand)
+
+    units = context.exposure.units
+    final = []
+    for cand in kept:
+        m = cand.metrics
+        change = None if m.exposure is None or base.exposure is None else m.exposure - base.exposure
+        cand = replace(cand, extra_s=m.drive_s - base.drive_s, extra_m=m.length_m - base.length_m,
+                       exposure_change=change)
+        final.append(replace(cand, explanation=_explain(cand, units)))
+
+    if any(c.approximate for c in final):
+        warnings.add("approximate: some candidates come from time-bucketed or truncated searches")
+    warnings.add("candidates come from weighted searches; not every Pareto-optimal route is guaranteed")
+    timings["total_s"] = round(time.perf_counter() - began, 3)
+    timings["bounds_s"] = round(context.stats.bound_seconds, 3)
+    return AlternativesResult("ok", tuple(final), tuple(rejected), scales, horizon, timings,
+                              tuple(sorted(warnings)))

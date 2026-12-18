@@ -1,0 +1,189 @@
+# Routing API
+
+For the frontend team. The routing engine is mounted next to the prototype
+endpoints in `backend/main.py`, which are unchanged. The interactive schema
+is at `/docs` on a running server.
+
+```sh
+cd backend && uvicorn main:app --port 8000
+curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
+  -H 'content-type: application/json' -d @request.json
+```
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v1/optimize-route` | Route alternatives and, given a window, the best departure time |
+| `POST /api/v1/routing/prewarm` | Load and cache the road graph for `{origin, destination}` ahead of requests |
+| `GET /api/v1/routing/status` | Regions, storage health, exposure models, plan slots, cache counters (no filesystem paths) |
+
+## Conventions
+
+- Coordinates: `{lat, lon}` in WGS84 degrees. Route `geometry` is a list of
+  `[lat, lon]` pairs, which Leaflet accepts directly. This is not GeoJSON order.
+- Times: ISO 8601 with an offset. Request times must carry one. Response times
+  are in `timezone` (default: the region's, `Asia/Kolkata`).
+- Durations are in seconds and distances in metres, unless a field name says minutes.
+- Exposure is an uncalibrated comparison score, not a probability. Always show
+  `warnings` and `disclaimer`, and never call a route safe.
+- When `synthetic_exposure` is `true`, the fog data is a test mock: label it as such.
+
+## Request
+
+| Field | Default | Range, meaning |
+|---|---|---|
+| `origin`, `destination` | required | Both inside one built region |
+| `departure_time` | now | Earliest departure |
+| `latest_departure` | none | Makes a departure window, at most 24 h; needs `departure_time` |
+| `arrival_deadline` | none | Hard limit on arrival |
+| `timezone` | region's | IANA zone for response times |
+| `preferences.time_weight` | 1 | 0–100; weights must not all be 0 |
+| `preferences.distance_weight` | 0 | 0–100 |
+| `preferences.exposure_weight` | 1 | 0–100 |
+| `preferences.max_extra_ratio` | 0.25 | 0–3: extra drive time allowed over the fastest route, as a fraction. A detour limit (this or the next) is required |
+| `preferences.max_extra_minutes` | none | 0–600 |
+| `preferences.wait_weight` | 1 | 0–10: cost of a minute waiting to leave, relative to a minute driving |
+| `preferences.exposure_ref` | fastest route's exposure | Scale of the exposure term |
+| `vehicle` | `{"mode": "motorcar"}` | `mode`: motorcar, motorcycle, hgv, bus; optional `height_m`, `width_m`, `length_m`, `weight_t` |
+| `closures` | `[]` | Up to 50 `{way_ids, node_ids, start, end, reason}` (OSM ids) |
+| `exposure.model` | server default | `synthetic`, `mock_provider`, or the registered fog model |
+| `exposure.patches` | `[]` | Mocks only: up to 100 `{lat, lon, radius_m, intensity 0–1, start, end}` |
+| `exposure.coverage_hours` | unbounded | Mocks only: forecast valid this long after the earliest departure |
+| `options.alternatives` | 2 | 0–5 extra diverse routes |
+| `options.pareto` | false | Also search a bounded Pareto set (slower) |
+| `options.time_budget_s` | 30 | 1–120 |
+| `options.time_resolution_s` | 60 | 0–900 arrival-time bucket; 0 is exact but slower |
+| `options.departure_step_minutes` | 30 | 5–180 coarse departure grid |
+| `options.departure_refine_minutes` | 5 | 1–60 finest refinement |
+| `options.max_departure_searches` | 6 | 0–20 |
+| `options.include_geometry` | true | Polyline per route |
+| `options.include_segments` | false | Per-edge timing and exposure (large) |
+
+Example: Panipat to Karnal, with one synthetic fog patch:
+
+```json
+{
+  "origin": {"lat": 29.39, "lon": 76.97},
+  "destination": {"lat": 29.69, "lon": 76.99},
+  "departure_time": "2026-12-20T06:00:00+05:30",
+  "preferences": {"time_weight": 1, "exposure_weight": 1, "max_extra_ratio": 0.25},
+  "exposure": {
+    "model": "synthetic",
+    "patches": [{"lat": 29.53, "lon": 76.98, "radius_m": 6000, "intensity": 0.9,
+                 "start": "2026-12-20T05:00:00+05:30", "end": "2026-12-20T07:30:00+05:30"}],
+    "coverage_hours": 12
+  },
+  "options": {"alternatives": 2, "include_geometry": true, "include_segments": true}
+}
+```
+
+For a departure window, add `"latest_departure": "2026-12-20T09:00:00+05:30"`.
+With `"wait_weight": 0.2` the engine then recommends leaving at 07:22, after the
+fog clears. At the default `wait_weight` of 1, leaving at 06:00 wins, because a
+wait of about 80 minutes costs more than the fog it avoids.
+
+## Response (200)
+
+Recorded from the Northern India store, with geometry and segments cut to their first entries:
+
+```json
+{
+  "api_version": "1",
+  "status": "ok",
+  "synthetic_exposure": true,
+  "region": "india-northern",
+  "timezone": "Asia/Kolkata",
+  "requested_departure": "2026-12-20T06:00:00+05:30",
+  "departure": "2026-12-20T06:00:00+05:30",
+  "recommended": "r0",
+  "routes": [
+    {
+      "id": "r0",
+      "roles": ["fastest", "lowest_exposure", "balanced"],
+      "explanation": "fastest + lowest_exposure + balanced: fastest feasible route (baseline); exposure 647 synthetic fog-seconds; approximate search",
+      "departure": "2026-12-20T06:00:00+05:30",
+      "arrival": "2026-12-20T06:36:17.663136+05:30",
+      "wait_s": 0.0,
+      "drive_s": 2177.7,
+      "total_s": 2177.7,
+      "length_m": 35915.9,
+      "exposure": {"value": 647.45, "status": "ok", "units": "synthetic fog-seconds", "synthetic": true},
+      "objective": {"value": 2.0, "time": 1.0, "distance": 0.0, "exposure": 1.0, "rankable": true},
+      "approximate": true,
+      "valid": true,
+      "edges": 174,
+      "geometry": [[29.389864, 76.970005], [29.38986, 76.969868]],
+      "segments": [
+        {"edge": [2648194252, 8481859905, 0], "way_ids": [259412578], "road_class": "residential",
+         "name": null, "entry": "2026-12-20T06:00:00+05:30", "exit": "2026-12-20T06:00:12.201767+05:30",
+         "length_m": 67.8, "duration_s": 12.2, "exposure": 0.0, "exposure_status": "ok", "geometry_start": 0}
+      ]
+    }
+  ],
+  "departure_optimisation": null,
+  "rejected": [
+    {"role": "shortest", "reason": "83% overlap with fastest/lowest_exposure/balanced"},
+    {"role": "alternative", "reason": "dominated by fastest/lowest_exposure/balanced"},
+    {"role": "alternative", "reason": "85% overlap with fastest/lowest_exposure/balanced"}
+  ],
+  "scales": {"time_s": 2177.7, "distance_m": 35915.9, "exposure": 647.5},
+  "horizon_s": 2722.1,
+  "provenance": {
+    "engine": "fogroute-pathfinding/0.7",
+    "graph": {"source": "OpenStreetMap (https://download.geofabrik.de/asia/india/northern-zone-latest.osm.pbf)",
+              "region": "india-northern", "osm_timestamp": "2026-12-16T21:21:18Z",
+              "built_at": "2026-12-17T21:26:48.944798+00:00"},
+    "corridor": {"buffer_ratio": 0.15, "min_buffer_m": 5000.0, "max_rank": 4, "endpoint_radius_m": 5000.0,
+                 "buffer_m": 5012.2, "segments": 39440},
+    "travel_time": "free_flow_estimate",
+    "exposure": {"model": "synthetic", "source": "synthetic-mock", "units": "synthetic fog-seconds",
+                 "synthetic": true}
+  },
+  "graph": {"edges": 75376, "nodes": 28740, "expansion_level": 0, "cache_hit": false, "load_s": 0.918},
+  "timings": {"graph_s": 1.744, "alternatives_s": 3.533, "total_s": 5.28},
+  "warnings": [
+    "approximate: some candidates come from time-bucketed or truncated searches",
+    "candidates come from weighted searches; not every Pareto-optimal route is guaranteed",
+    "conditional and via-way turn restrictions are not enforced",
+    "no live closure or traffic data",
+    "search is limited to a corridor around the straight line",
+    "exposure is SYNTHETIC test data, not a forecast"
+  ],
+  "disclaimer": "Advisory comparison of predicted fog exposure. Exposure is an uncalibrated score, not a probability of fog or of an accident; no route is guaranteed safe. ETAs are free-flow estimates without live traffic or closures."
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`, or a reason such as `no_route`, `timeout` (time budget spent before any route was found) or a snapping failure; then `routes` is empty and `warnings` explain |
+| `synthetic_exposure` | `true` when exposure comes from mock data, not a forecast |
+| `recommended` | Id of the route with the lowest objective among rankable routes; `null` when none is rankable (for example, unknown exposure) |
+| `routes[].roles` | `fastest`, `lowest_exposure`, `balanced`, `shortest`, `alternative`, `pareto`; one route can hold several. `leave_now` is the same trip without waiting, for comparison, and is never recommended |
+| `routes[].vs_fastest` | On every route but the fastest: `extra_drive_s`, `extra_m`, `arrival_change_s`, `exposure_change`, `exposure_change_ratio` |
+| `routes[].exposure.status` | `ok`, `unavailable` or `outside_horizon`; `value` is `null` unless `ok` |
+| `routes[].approximate` | From a time-bucketed or truncated search |
+| `departure_optimisation` | `null` without a window; otherwise `best`, `leave_now`, every examined `options` entry, the non-dominated `frontier`, and `stats` |
+| `rejected` | Candidates dropped, with the reason |
+| `scales` | Reference time, distance and exposure that normalise `objective` |
+| `graph`, `timings` | Diagnostics |
+
+## Errors
+
+| HTTP | Body | When |
+|---|---|---|
+| 422 | `{"detail": [{"type", "loc", "msg", "input"}]}` | Schema validation (FastAPI's list form) |
+| 422 | `{"detail": {"code", "message"}}` | `outside_coverage`, `graph_too_large`, `invalid_request`, `unknown_exposure_model`, `synthetic_exposure_disabled` |
+| 503 | `{"detail": {"code": "storage_unavailable", "message"}}` | Road data storage is unavailable |
+| 504 | `{"detail": {"code": "timeout", "message"}}` | No answer within `time_budget_s` + 10 s, queueing included |
+
+```json
+{"detail": {"code": "outside_coverage",
+            "message": "no built region covers both origin and destination (built: india-northern)"}}
+```
+
+## Latency
+
+Measured on a laptop with a warm graph: 0.3–3 s for 25–100 km trips, and about
+10 s for Delhi–Chandigarh (250 km), with or without a departure window. The
+first request on a corridor also loads its graph, which takes 0.5–3 s from
+local SSD. Call `POST /api/v1/routing/prewarm` when the user picks endpoints,
+and set the client timeout to at least `time_budget_s` + 10 s.

@@ -1,0 +1,88 @@
+# Routing engine deployment
+
+Requirements for running the routing API (`backend/`) on AWS or any Linux host.
+
+## Runtime
+
+- Python 3.13 with the pinned `backend/requirements.txt`; `uvicorn main:app`.
+- `osmium` is only needed to build road stores, and `osmnx` only for the optional Overpass path.
+
+## Road data
+
+- Each region is one read-only SQLite store, `stores/<region>.sqlite`. The
+  Northern Zone of India is about 0.77 GB. The OSM extract it is built from
+  (about 0.2 GB) is only needed for rebuilding.
+- Build stores offline with `python -m pathfinding.ingest <region-id>` and
+  upload them. Regions are listed in `backend/pathfinding/regions.toml`; more
+  coverage means more stores, not code changes. A route must start and end
+  in one region.
+- Keep stores on a block volume (EBS gp3 or instance storage), not an S3 or
+  network mount, because corridor loads make many random reads. Keep the
+  master copy in S3 in the deployment region and sync it to the volume at boot.
+- A rebuilt store gets a new `built_at`, which invalidates cached graphs automatically.
+
+## Configuration
+
+Environment variables, which may also be set in `backend/.env` (see
+`backend/.env.example`). Real environment variables win.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `FOGROUTE_DATA_DIR` | `~/.local/share/fogroute` | Holds `stores/`. A configured directory is never created, so a missing volume gives 503 rather than filling the root disk |
+| `FOGROUTE_CACHE_DIR` | `~/.cache/fogroute` | Small caches on local disk |
+| `FOGROUTE_CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated browser origins; set the deployed frontend's origin |
+| `FOGROUTE_GRAPH_CACHE` | 3 | Corridor graphs kept in memory per worker |
+| `FOGROUTE_MAX_CONCURRENT_PLANS` | 2 | Plans computed at once per worker; others queue |
+| `FOGROUTE_DEFAULT_EXPOSURE_MODEL` | `synthetic` | Model used when a request names none |
+| `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE` | 1 | Set 0 in production to refuse mock fog data (422) |
+
+## Memory and CPU
+
+Process memory after loading one corridor graph:
+
+| Corridor | Edges | RSS |
+|---|---|---|
+| Sonipat–Rohtak | 63k | 145 MB |
+| Delhi–Gurugram | 73k | 163 MB |
+| Delhi–Panipat | 143k | 249 MB |
+| Delhi–Chandigarh | 265k | 418 MB |
+
+- Budget about 2 GB per worker process: three cached corridors of up to
+  Delhi–Chandigarh size, plus search working sets. Each worker has its own
+  cache, so memory scales with the number of workers.
+- Searches are CPU-bound Python. Scale with workers or instances at about
+  one vCPU each; a 2-vCPU, 8 GB instance with two workers fits the demo.
+- Corridors are capped at 1.5 million road segments. Longer trips are refused
+  with `graph_too_large` instead of exhausting memory.
+
+## Prewarming
+
+The first request on a corridor loads its graph (0.5–3 s from local SSD,
+longer from slow disks). After start-up, call `POST /api/v1/routing/prewarm`
+for each demo origin–destination pair, on every worker, since caches are per
+process. Nearby endpoints share a cached graph: corridors are anchored to a
+0.01° grid.
+
+## Timeouts and concurrency
+
+- A plan stops searching after `time_budget_s` and reports the truncation.
+  The budget is soft: graph loading is bounded by size, not time.
+- HTTP answers 504 after `time_budget_s` + 10 s. The timeout cancels the
+  computation cooperatively: searches stop at their next check. A corridor
+  load or lower-bound computation already running finishes first. The
+  computation keeps its concurrency slot until it has actually stopped.
+- Load balancer idle timeout: at least the largest `time_budget_s` clients use, plus 10 s.
+
+## Exposure
+
+The real fog model is registered with `register_exposure_model` (see
+`docs/fog-prediction-interface.md`). Until then, responses use synthetic
+exposure and say so. In production, set `FOGROUTE_DEFAULT_EXPOSURE_MODEL` to
+the real model and `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`.
+
+## Health
+
+`GET /` for load balancer health checks. `GET /api/v1/routing/status`
+reports regions, storage health, plan slots and cache counters, without
+filesystem paths. Full storage diagnostics, including paths, are available
+on the host only: `python -m pathfinding.storage`.

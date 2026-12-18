@@ -1,4 +1,6 @@
 
+import os
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from models.spatial_interpolation import build_interpolated_grid
@@ -7,6 +9,25 @@ from services.routing_api import fetch_routes
 
 from services.weather_api import fetch_weather
 from models.fog_estimator import estimate_fog_favourability
+from pathfinding.api import router as routing_router
+from pathfinding.storage import load_env_file
+
+DEFAULT_CORS_ORIGINS = ("http://localhost:3000", "http://localhost:5173")
+
+
+def cors_origins(environ=None) -> list[str]:
+    """Allowed browser origins: comma-separated FOGROUTE_CORS_ORIGINS (also
+    read from backend/.env), else the local development servers."""
+    if environ is None:
+        load_env_file()
+        environ = os.environ
+    raw = environ.get("FOGROUTE_CORS_ORIGINS", "").strip()
+    if not raw:
+        return list(DEFAULT_CORS_ORIGINS)
+    return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+
+
+CORS_ORIGINS = cors_origins()
 
 app = FastAPI(
     title="FogRoute API",
@@ -16,14 +37,15 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-   allow_origins=[
-    "http://localhost:3000",
-    "http://localhost:5173",
-],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    # Browsers refuse credentials with a wildcard origin; none are needed then.
+    allow_credentials="*" not in CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+app.include_router(routing_router)
 
 
 @app.get("/")
