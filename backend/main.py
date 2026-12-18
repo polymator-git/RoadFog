@@ -4,6 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from models.spatial_interpolation import build_interpolated_grid
 from services.route_fog import build_route_fog_forecast
 from services.routing_api import fetch_routes
+from pydantic import BaseModel
+from typing import List, Dict, Any
+from models.fog_predictor import predict_station
+
 
 from services.weather_api import fetch_weather
 from models.fog_estimator import estimate_fog_favourability
@@ -184,3 +188,21 @@ async def get_route_fog(hours: int = Query(default=24, ge=1, le=48)):
             status_code=502,
             detail=f"Route fog estimation failed: {str(error)}",
         )
+class FogPredictionRequest(BaseModel):
+    observations: List[Dict[str, Any]]
+
+
+@app.get("/api/predict-station/{station}")
+async def predict_station_endpoint(station: str):
+
+    try:
+        return {
+            "project": "FogRoute",
+            **predict_station(station.upper())
+        }
+
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=str(error))

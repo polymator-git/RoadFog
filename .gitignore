@@ -22,3 +22,6 @@ dist/
 # Python test/cache
 .pytest_cache/
 .mypy_cache/
+
+backend/data/raw/
+backend/data/processed/
