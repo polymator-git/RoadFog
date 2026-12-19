@@ -47,8 +47,9 @@ CLOCK_S = 1e-3      # on times: far above rounding, far below relevance
 TICK_S = 1e-6       # clocks are datetimes: every road's time is rounded to a microsecond
 ROUNDS = 2          # of window tightening
 # Band ends after the earliest arrival, in forecast slots. Narrow bands give
-# narrow windows; on a 250 km trip eight of them cut the search tenfold over three.
-BANDS = (1 / 6, 1 / 3, 1 / 2, 3 / 4, 1, 5 / 4, 3 / 2, 2)
+# narrow windows. Late arrivals need them as much as early ones: they are what a
+# bound is too generous about when fog clears.
+BANDS = tuple(k / 3 for k in range(1, 8))
 
 
 def applies(context) -> bool:
