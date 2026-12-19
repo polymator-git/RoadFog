@@ -175,11 +175,17 @@ export interface OptimizeResponse {
   forecast?: ForecastInfo | null
   routes: ApiRoute[]
   departure_optimisation: {
+    status?: string
     best: DepartureOption | null
     leave_now: DepartureOption | null
     options: DepartureOption[]
   } | null
   choices?: Choices | null
+  /** Having roads says nothing about having a forecast, nor the other way round. */
+  coverage?: {
+    roads: { status: string; region: string | null; osm_timestamp: string | null }
+    forecast: { status: 'full' | 'partial' | 'none' | 'not_loaded' | 'synthetic'; unknown_m: number | null; grid_deg: number | null; valid_to: string | null }
+  }
   rejected: { role: string; reason: string }[]
   scales: { time_s: number; distance_m: number; exposure: number } | null
   provenance: { exposure: { model: string; source: string; units: string; synthetic: boolean } }

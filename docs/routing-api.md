@@ -173,7 +173,7 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 | `routes[].fog_summary` | Only with point forecasts (`open_meteo`): `minimum_visibility_m`, `high_or_severe_segments`, `unknown_segments`, `overall_severity`. Segments then also carry `predicted_visibility_m`, `effective_speed_kmh`, `fog_score`, `severity`, `data_source` and `data_valid_time` |
 | `provenance.travel_time` | `free_flow_estimate`, or `visibility_adjusted_free_flow` when forecast visibility slows traffic |
 | `routes[].approximate` | From a time-bucketed or truncated search |
-| `departure_optimisation` | `null` without a window; otherwise `best`, `leave_now`, every examined `options` entry, the non-dominated `frontier`, and `stats` |
+| `departure_optimisation` | `null` without a window; otherwise `status` (`ok`, `no_forecast`, …), `best`, `leave_now`, every examined `options` entry, the non-dominated `frontier`, and `stats` |
 | `rejected` | Candidates dropped, with the reason |
 | `scales` | Reference time, distance and exposure that normalise `objective` |
 | `graph`, `timings` | Diagnostics |

@@ -539,7 +539,8 @@ def _departure_json(plan: RoutePlan, zone):
                 "lower_bound": _round(o.lower_bound, 4), "approximate": o.approximate}
 
     return {
-        "optimised": True,
+        "optimised": d.status == "ok",
+        "status": d.status,
         "best": option(d.best) if d.best else None,
         "leave_now": option(d.leave_now) if d.leave_now else None,
         "options": [option(o) for o in d.options],

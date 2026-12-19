@@ -610,6 +610,7 @@ def test_a_departure_window_without_a_forecast_still_gives_a_route(open_meteo, l
         departure_time=leave.isoformat(), latest_departure=(leave + timedelta(hours=2)).isoformat())).json()
     assert r["status"] == "ok" and r["routes"] and r["recommended"] is None
     assert r["routes"][0]["exposure"]["value"] is None
+    assert r["departure_optimisation"]["status"] == "no_forecast" and r["departure_optimisation"]["best"] is None
     assert datetime.fromisoformat(r["routes"][0]["departure"]) == leave  # nothing to choose another by
     assert any("departure times cannot be compared" in w for w in r["warnings"])
 

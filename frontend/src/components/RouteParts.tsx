@@ -78,7 +78,11 @@ export function DepartureSection() {
     return (
       <section className="block">
         <h2>When to leave</h2>
-        <p className="quiet">This trip has one departure time. Give a range of times to see whether waiting lowers the predicted fog.</p>
+        <p className="quiet">
+          {view.departuresUnknown
+            ? 'Departure times can’t be compared: there is no forecast for this trip at the times you gave. The routes leave at the earliest one.'
+            : 'This trip has one departure time. Give a range of times to see whether waiting lowers the predicted fog.'}
+        </p>
         <button type="button" className="second-button" onClick={() => go('plan')}>
           Change departure
         </button>

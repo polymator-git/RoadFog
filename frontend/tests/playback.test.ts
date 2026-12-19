@@ -54,6 +54,13 @@ describe('what playback covers', () => {
     }
   })
 
+  it('tells a window nothing could be said about from a single departure', () => {
+    const trip = tripAt('14:00', '18:19')
+    const unknown = { ...trip, departure_optimisation: { status: 'no_forecast', best: null, leave_now: null, options: [] } }
+    expect(buildJourney(unknown, null)).toMatchObject({ advice: null, departuresUnknown: true })
+    expect(buildJourney(trip, null).departuresUnknown).toBe(false)
+  })
+
   it('keeps the departures to compare apart from that', () => {
     const span = departureSpan(view.routes[0], view.advice, at('14:00'), 0, HALF_HOUR)
     expect([span.from, span.to]).toEqual([at('14:00'), at('17:00')])
