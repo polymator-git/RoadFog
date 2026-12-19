@@ -62,9 +62,10 @@ from ..feasibility import FeasibilityPolicy
 from ..forecast import ExposureEvaluator
 from ..graph import RoadGraph
 from ..schemas import Coordinate, EdgeId, PathResult, RoadEdge, Snap
-from ..travel_time import TravelTimeProvider
+from ..travel_time import EPOCH, TravelTimeProvider
 from ..traversal import path_length_m
 from . import forecast_bound
+from .hops import Hops
 from .context import SearchContext, TimedFeasibility  # noqa: F401  (re-exported)
 from .static import ENTERED, GOAL, START
 
@@ -123,7 +124,7 @@ def _loop_exits(context: SearchContext, label: "_Label", node: int) -> set | Non
     previous = label.previous_pass(node)
     if previous is None:
         return None
-    incoming = context.graph.edges[previous.parent.edge]
+    incoming = context.graph.edges[previous.skipped[-1] if previous.skipped else previous.parent.edge]
     return {o.id for o in context.view.successors(incoming, context.at(previous.t))}
 
 
@@ -133,14 +134,15 @@ CHECKPOINT = 32  # labels store their passed nodes every this many edges
 class _Label:
     """One partial route: immutable once pushed, so its history never changes."""
 
-    __slots__ = ("g", "t", "parent", "edge", "kind", "snap", "node", "depth", "nodes", "first")
+    __slots__ = ("g", "t", "parent", "edge", "kind", "snap", "node", "depth", "nodes", "first", "skipped")
 
-    def __init__(self, g, t, parent, edge, kind, snap, node, depth, nodes):
+    def __init__(self, g, t, parent, edge, kind, snap, node, depth, nodes, skipped=()):
         self.g, self.t, self.parent = g, t, parent  # cost, seconds since departure
         self.edge, self.kind, self.snap = edge, kind, snap
         self.node = node      # node passed to enter ``edge`` (None for START and GOAL)
         self.depth = depth
         self.nodes = nodes    # {node: label that passed it}, at checkpoints only
+        self.skipped = skipped  # roads driven between the parent's and this one, see ``hops``
         self.first = self if parent is None else parent.first  # the START label
 
     def previous_pass(self, node: int) -> "_Label | None":
@@ -170,12 +172,19 @@ class _Label:
         while label is not None:
             if label.kind != GOAL:
                 out.append(label.edge)
+            out.extend(reversed(label.skipped))
             label = label.parent
         out.reverse()
         return out
 
     def origin(self) -> Snap:
         return self.first.snap
+
+    def hopped(self) -> bool:
+        label = self
+        while label is not None and not label.skipped:
+            label = label.parent
+        return label is not None
 
 
 class _Known:
@@ -353,6 +362,14 @@ class _Search:
         elif self.edge_factors:
             cost_left = self.context.weighted_bound(destinations, w_left, w_dist, self.edge_factors)
         limit = self.cost_cap if fallback is None else min(self.cost_cap, fallback.g)
+        hops = None
+        if self.resolution and not self.edge_factors and self.unknown_exposure == "avoid":
+            hops = Hops.of(self.context)
+        if hops is not None:
+            w_time, w_exp = self.w_time, self.w_exp
+            slot_s, until = hops.slot_s, hops.ends
+            clock = (self.context.start - EPOCH).total_seconds() - hops.first_slot * slot_s
+            until -= hops.first_slot * slot_s
 
         best: dict[tuple, _Label] = {}  # (edge, kind, time key) -> current label
         per_state: dict[tuple, int] = {}
@@ -418,7 +435,21 @@ class _Search:
                              _Label(g_goal, t + seconds, label, label.edge, GOAL, goal, None, label.depth + 1, None),
                              g_goal)
 
-            seconds = self.context.duration(edge, t, begin, 1.0)
+            seconds, skipped = None, ()
+            if hops is not None and label.kind == ENTERED:
+                hop = hops[label.edge]
+                if hop is not None:
+                    free, metres, conditions, after, last = hop
+                    entered = clock + t
+                    slot = int(entered // slot_s)
+                    if 0 <= slot < len(conditions):
+                        slowness, rate = conditions[slot]
+                        spent = free * slowness
+                        if entered + spent < (slot + 1) * slot_s and entered + spent <= until:
+                            seconds, skipped, edge = spent, after, last
+            hopped = seconds is not None
+            if not hopped:
+                seconds = self.context.duration(edge, t, begin, 1.0)
             t_end = t + seconds
             node = edge.id.v
             remaining = seconds_left.get(node)
@@ -430,9 +461,17 @@ class _Search:
                 if rest is None:
                     counters["pruned_horizon"] += 1
                     continue
-            c = self.cost(edge, t, begin, 1.0, seconds)
-            if c is None:
-                continue
+            if not hopped:
+                c = self.cost(edge, t, begin, 1.0, seconds)
+                if c is None:
+                    continue
+            else:
+                c = w_time * seconds + w_dist * metres
+                if w_exp:
+                    if rate is None:
+                        counters["unknown_exposure_edges"] += 1
+                        continue
+                    c += w_exp * rate * seconds
             g_end = g + c
             if ahead is not None:
                 f = g_end + stretch * rest
@@ -449,7 +488,7 @@ class _Search:
                                     or _is_twin(graph.edges[label.first.edge], nxt)):
                     counters["pruned_loops"] += 1  # optional loop, or back over the origin road
                     continue
-                child = _Label(g_end, t_end, label, nxt.id, ENTERED, None, node, depth, None)
+                child = _Label(g_end, t_end, label, nxt.id, ENTERED, None, node, depth, None, skipped)
                 if depth % CHECKPOINT == 0:
                     child.nodes = child.path_nodes()
                 push((nxt.id, ENTERED, t_key), child, f)
@@ -619,6 +658,10 @@ def search_route(
         edges = found.edges()
         origin_snap, destination_snap = found.origin(), found.snap
         cost, arrival_s = found.g, found.t
+        if isinstance(found, _Label) and found.hopped():
+            exact = search.priced(PathResult("ok", tuple(edges), origin_snap, destination_snap))
+            if exact is not None:
+                cost, arrival_s = exact.g, exact.t
         warnings = set(graph.metadata.get("warnings", ()))
         if i or j:
             warnings.add("nearest road unreachable (connectivity, limits or unknown exposure);"

@@ -40,6 +40,7 @@ import numpy as np
 from ..schemas import EdgeId, Snap
 from .arrays import GraphArrays
 from .chains import Chains
+from .hops import chains_of
 
 SAFETY = 1 - 1e-9   # on summed costs
 CLOCK_S = 1e-3      # on times: far above rounding, far below relevance
@@ -278,13 +279,7 @@ class Windows:
         self.origins, self.destinations, self.horizon = origins, destinations, horizon_s
         self.departs = context.start.timestamp()
         shared = context.shared
-        ends = frozenset(arrays.edge_index[s.edge_id] for tiers in (context.origin_tiers, context.destination_tiers,
-                                                                    (origins, destinations)) for t in tiers for s in t)
-        if ("chains", ends) not in shared:
-            shared["chains", ends] = Chains(arrays, arrays.open_edges(context.policy),
-                                            arrays.cell_groups(context.exposure.cell_deg)[0],
-                                            context.fastest_seconds(), ends)
-        self.chains = chains = shared["chains", ends]
+        self.chains = chains = chains_of(context, origins, destinations)
         self.free, self.open = chains.free, chains.usable
         if "conditions" not in shared:
             shared["conditions"] = Conditions(context, arrays)

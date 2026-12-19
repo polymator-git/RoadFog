@@ -88,15 +88,16 @@ def fork(north_tags=None, south_tags=None, pieces=3):
 ORIGIN, DESTINATION = Coordinate(LAT, LON + 0.2 * KM), Coordinate(LAT, LON + 10.8 * KM)
 
 
-def forecast(visibility, graph, hours=3.0, slot_s=60.0):
+def forecast(visibility, graph, hours=3.0, slot_s=60.0, cell_deg=0.005):
     field = PredictionExposureEvaluator(Fog(visibility), exposure_of=visibility_fog_seconds, units="fog-seconds",
-                                        cell_deg=0.005, slot_s=slot_s, spacing_m=250, linear=True)
+                                        cell_deg=cell_deg, slot_s=slot_s, spacing_m=250, linear=True)
     field.prepare(graph, DEPART, DEPART + timedelta(hours=hours))
     return field
 
 
-def context_of(graph, visibility, *, policy=CAR, slowed=False, depart=DEPART, origin=ORIGIN, destination=DESTINATION):
-    field = forecast(visibility, graph)
+def context_of(graph, visibility, *, policy=CAR, slowed=False, depart=DEPART, origin=ORIGIN, destination=DESTINATION,
+               **lattice):
+    field = forecast(visibility, graph, **lattice)
     travel = VisibilityTravelTime(FREE, field, spacing_m=250) if slowed else FREE
     return SearchContext(graph, policy, travel, field, depart, origin, destination, max_snap_m=600)
 
@@ -352,3 +353,58 @@ def test_reported_gaps_hold_on_larger_networks(seed):
     capped = search_route(ctx, BALANCED, UNIT, max_labels=40, **options)
     assert capped.path.status == "ok" and exact.cost <= capped.cost * (1 + 1e-9)
     assert capped.stats.gap is not None and capped.cost <= exact.cost * (1 + capped.stats.gap) * (1 + 1e-9)
+
+
+def cut(graph, pieces):
+    """The same network with every road cut into equal ``pieces`` (same way ids, so turn rules still hold)."""
+    nodes, edges, fresh, inner = dict(graph.nodes), [], max(graph.nodes) + 1, {}
+    for e in graph.edges.values():
+        a, b = e.geometry[0], e.geometry[-1]
+        line = [Coordinate(a.lat + (b.lat - a.lat) * k / pieces, a.lon + (b.lon - a.lon) * k / pieces)
+                for k in range(pieces + 1)]
+        road = (frozenset((e.id.u, e.id.v)), e.id.key, e.way_ids)
+        ids = inner.get(road)
+        if ids is None:  # both directions pass the same nodes
+            ids = inner[road] = [e.id.u, *range(fresh, fresh + pieces - 1), e.id.v]
+            fresh += pieces - 1
+        if ids[0] != e.id.u:
+            ids = ids[::-1]
+        for k in range(pieces):
+            nodes.setdefault(ids[k], RoadNode(ids[k], *line[k]))
+            edges.append(RoadEdge(EdgeId(ids[k], ids[k + 1], e.id.key), haversine_m(line[k], line[k + 1]),
+                                  (line[k], line[k + 1]), e.road_class, e.way_ids, e.tags))
+    return RoadGraph(nodes.values(), edges, [r for rs in graph.restrictions_at.values() for r in rs])
+
+
+COARSE = dict(slot_s=300.0, cell_deg=0.01)  # wide enough for whole chains, as in a real forecast
+
+
+@pytest.mark.parametrize("seed", [*range(15), *range(3000, 3015)])
+def test_driving_a_chain_in_one_step_changes_nothing(seed):
+    """Searches may price roads without a junction between them together (``hops``, ``chains``).
+    The truth is the exact search without a loaded forecast, which uses neither."""
+    graph, rng = cut(random_graph(seed, size=6), 4), random.Random(seed)
+    ends = [Coordinate(28 + rng.uniform(0, 0.025), 77 + rng.uniform(0, 0.025)) for _ in range(2)]
+    ctx = context_of(graph, drifting(seed), slowed=True, origin=ends[0], destination=ends[1], **COARSE)
+    fastest = search_route(ctx, ObjectiveWeights(time=1.0), UNIT)
+    if fastest.path.status != "ok":
+        pytest.skip("not connected")
+    horizon = 1.5 * (fastest.arrival - DEPART).total_seconds() + 30
+    for weights in (BALANCED, LEAST_FOG):
+        costs = []
+        for loaded, resolution in ((False, 0), (True, 0), (True, 1e-3)):  # a millisecond merges nothing that matters
+            ctx.results.clear(), ctx.known_paths.clear()
+            ctx.exposure.loaded = loaded
+            found = search_route(ctx, weights, UNIT, time_resolution_s=resolution, max_duration_s=horizon)
+            costs.append(found.cost)
+            replay = evaluate_route(graph, found.path, DEPART, ctx.travel_time, ctx.exposure, policy=CAR)
+            assert replay.valid and replay.arrival == found.arrival  # reported times are exact either way
+        assert costs[1:] == pytest.approx(costs[:1] * 2, rel=1e-6)
+
+
+def test_chains_are_really_driven_in_one_step():
+    ctx = context_of(cut(random_graph(2, size=6), 8), lambda lat, lon, m: 900.0, slowed=True,
+                     origin=Coordinate(28.001, 77.001), destination=Coordinate(28.024, 77.024), **COARSE)
+    whole, pieces = (search_route(ctx, BALANCED, UNIT, time_resolution_s=r, max_duration_s=3000.0) for r in (1e-3, 0))
+    assert whole.cost == pytest.approx(pieces.cost, rel=1e-6)
+    assert whole.stats.expanded < 0.6 * pieces.stats.expanded

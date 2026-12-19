@@ -259,6 +259,14 @@ class PredictionExposureEvaluator:
         cost, status = self.cost_between(edge, entry_time, exit_time, start_fraction, end_fraction)
         return ExposureEstimate(cost, status, self.units, self.source)
 
+    def rate_at(self, cell: tuple[int, int], slot: int) -> float | None:
+        """Exposure per second in one cell and slot, if known (``linear`` only)."""
+        prediction = self._lookup((*cell, slot))
+        if prediction is None:
+            return None  # not kept: a failed download may be retried
+        rate = self._rates[cell, slot] = self.exposure_of(prediction, 1.0)
+        return rate
+
     def cost_between(self, edge: RoadEdge, entry_time: datetime, exit_time: datetime,
                      a: float = 0.0, b: float = 1.0) -> tuple[float | None, str]:
         """``evaluate`` as a plain ``(cost, status)``, for the inner loop of a search."""
@@ -279,10 +287,7 @@ class PredictionExposureEvaluator:
             if self.linear:
                 rate = self._rates.get((cell, slot), _UNSEEN)
                 if rate is _UNSEEN:
-                    prediction = self._lookup((*cell, slot))
-                    rate = None if prediction is None else self.exposure_of(prediction, 1.0)
-                    if prediction is not None:  # a failed download may be retried
-                        self._rates[cell, slot] = rate
+                    rate = self.rate_at(cell, slot)
                 cost = None if rate is None else rate * share
             else:
                 prediction = self._lookup((*cell, slot))
