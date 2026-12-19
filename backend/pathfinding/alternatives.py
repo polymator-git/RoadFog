@@ -50,7 +50,7 @@ from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route, tree
 # Light haze nearly everywhere makes thousands of routes almost equal; without
 # these a 250 km trip spends minutes ranking differences of a percent or two.
 FORECAST_TOLERANCE = {"balanced": 0.01, "lowest_exposure": 0.05}
-FORECAST_MAX_LABELS = 150_000
+FORECAST_MAX_LABELS = 600_000
 FORECAST_ALTERNATIVE_TRIES = 6
 SIMILAR_SCORE = 0.01  # a balanced route this much better than one it overlaps is kept
 TIE_BREAK = 1e-3  # weight of time in the shortest and lowest-exposure searches

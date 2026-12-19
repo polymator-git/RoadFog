@@ -152,9 +152,10 @@ class Chains:
         best = np.full(len(self.inside), np.inf)
         for road in self.leaving:
             chain = self.chain[road]
-            there = cost[self.head[chain]] + per_free[chain] * self.rest_free[road]
-            if np.ndim(per_metre) or per_metre:
-                there = there + (per_metre[chain] if np.ndim(per_metre) else per_metre) * self.rest_metres[road]
+            with np.errstate(invalid="ignore"):  # entries without a road are dropped below
+                there = cost[self.head[chain]] + per_free[chain] * self.rest_free[road]
+            if per_metre:
+                there = there + per_metre * self.rest_metres[road]
             best = np.fmin(best, np.where((road == NONE) | (chain == NONE), np.inf, there))
         cost[self.inside] = np.where(best <= limit, best, np.inf)
         return cost
@@ -165,7 +166,8 @@ class Chains:
             best = np.full(len(self.inside), np.inf)
             for road in self.entering:
                 chain = self.chain[road]
-                there = cost[self.tail[chain]] + per_free[chain] * self.done_free[road]
+                with np.errstate(invalid="ignore"):
+                    there = cost[self.tail[chain]] + per_free[chain] * self.done_free[road]
                 best = np.fmin(best, np.where((road == NONE) | (chain == NONE), np.inf, there))
             cost[self.inside] = np.where(best <= limit, best, np.inf)
         return cost
