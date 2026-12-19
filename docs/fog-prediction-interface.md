@@ -118,7 +118,7 @@ XGBoost model (see below) and not a calibrated fog probability.
 | Outage | Exposure unknown and no recommendation. A forecast of an earlier run stays in use for up to 12 hours and is reported as stale; it is shown, but no route or departure time is recommended by it; failed downloads are retried after a minute. The same holds when the call budget is used up |
 | Exposure | `visibility` (default): visibility index / 100 × seconds; 0 at 10 km or more, 1 at 200 m or less. `combined` (`FOGROUTE_FOG_INDEX`): 45% favourability + 55% visibility; about 0.1 even in clear, calm air |
 | Speeds | Free flow × 0.30 below 200 m, 0.40 below 500 m, 0.55 below 1 km, 0.70 below 2 km, 0.85 below 5 km. Uncalibrated. `FOGROUTE_VISIBILITY_SPEEDS=0` turns this off |
-| Satellite | Optional INSAT product (`FOGROUTE_INSAT_*`), blended only into the `combined` index, within one hour and about 11 km of the observation. Not validated on a live MOSDAC file |
+| Satellite | **Deferred, off by default** — see "Satellite (INSAT/MOSDAC)" below |
 
 Light haze nearly everywhere makes many routes almost equal. With a loaded
 forecast, the balanced route may therefore cost up to 1% more than the best one,
@@ -127,12 +127,74 @@ cap. Responses mark such routes `approximate`.
 
 ## The station model
 
-`GET /api/predict-station/{station}` runs the trained XGBoost classifier: low
-visibility (below 1,000 m) 30 minutes ahead at one of its METAR stations, from
-the last six hours of observations (`FOGROUTE_METAR_CSV`). It cannot score a road
-or a later arrival time, so routing does not use it. It was trained with class
-weights and not recalibrated, so its output ranks situations and is higher than
-the real frequency (`probability_calibrated: false`).
+**Fully implemented and tested**, including production routing integration.
+
+`GET /api/predict-station/{station}` runs the trained XGBoost classifier
+directly: low visibility (below 1,000 m) 30 minutes ahead at one of its
+METAR stations, from the last six hours of observations (`FOGROUTE_METAR_CSV`).
+It cannot score a road point or an arbitrary arrival time on its own — a
+30-minute-ahead, station-local prediction is not the same question as "fog on
+this road segment three hours from now."
+
+`exposure.model = "station_model"` (`backend/pathfinding/station_model.py`,
+registered by `register_station_model()` in `environment.py`) is how routing
+actually consumes it: `StationModelPredictionProvider` spatially generalises
+the station model via inverse-distance weighting over nearby stations
+(`max_distance_km`, default 75 km), and only answers a query that is both
+near a station and within the model's 30-minute horizon of that station's
+latest observation. Every other query — too far from any station, or beyond
+the horizon, or the station's own data is missing/stale/erroring — is
+answered instead by `FallbackPredictionProvider`'s wrapped Open-Meteo
+provider, with Open-Meteo's own provenance intact. The model never drives
+routing by itself; it only ever narrows or sharpens what Open-Meteo already
+covers.
+
+Calibration: the model is isotonic-calibrated and uses a validation-selected
+decision threshold (`models/trained/xgboost_30m_calibration.json`,
+`xgboost_30m_decision_threshold.json`) when those files are present —
+`probability_calibrated` and `decision_threshold` in the API response reflect
+whichever is actually true on disk, never a hardcoded claim. See
+`models/trained/xgboost_30m_training_metadata.json` for the full evaluation
+(it does **not** beat a naive persistence baseline on visibility regression;
+it does, after calibration/threshold fixes, slightly beat persistence on the
+low-visibility classification task that routing actually uses).
+
+## Satellite (INSAT/MOSDAC)
+
+**Deferred to a future phase.** Obtaining and validating a real MOSDAC HDF5
+product file is an external blocker (free account + manual download required
+at mosdac.gov.in; this session could not do either). Three distinct things
+exist here, and they should not be confused with each other:
+
+1. **Fully implemented and tested**: the ingestion *mechanics* in
+   `backend/data_pipeline/satellite/insat.py` — real MOSDAC filename parsing,
+   real HDF5 decoding (`scale_factor`/`add_offset`/`_FillValue`), both the
+   documented 1-D dimension-scale grid convention and a 2-D per-pixel
+   convention, explicit `synthetic` self-flagging, and a clearly-labelled
+   JSON fixture fallback (`InsatJsonFixture`, `synthetic=True` always). Also
+   fully tested: how a satellite signal *would* blend with weather if
+   enabled, including the disagreement case (`tests/test_graph_fog_scoring.py`).
+2. **Experimental, isolated, never exercised against real data**: the
+   adapter has only ever been run against synthetic in-memory HDF5 fixtures
+   built by its own tests. No real product byte has ever been read by this
+   code. It does not affect the active production pipeline unless
+   explicitly enabled (see below) — it sits beside the system, not inside it.
+3. **Disabled by default, everywhere, by two independent switches**:
+   - `satellite_from_env()` only constructs a provider at all when
+     `FOGROUTE_ENABLE_SATELLITE=1` is also set (a leftover `FOGROUTE_INSAT_*`
+     path alone does nothing).
+   - `services.graph_fog_scoring.ScoringConfig.satellite_fog_weight` defaults
+     to `0.0` — even a correctly-attached, in-scope satellite signal has zero
+     effect on risk or routing unless a caller explicitly opts in to a
+     nonzero weight (per-request via `scoring_config`, or by constructing a
+     `ScoringConfig` directly).
+
+**What real-data validation would require, for future work**: a MOSDAC
+account and a downloaded `3DIMG_L2C_FOG`/`3RIMG_L2C_FOG` product (or the raw
+IR channels for a brightness-temperature-difference fog test), read through
+`inspect_hdf_product()` to confirm the actual dataset paths match what
+`InsatHdfProduct` is configured with, then re-enabling the two switches above
+deliberately once that's confirmed — not before.
 
 ## Open decisions
 

@@ -1,0 +1,5 @@
+{
+  "threshold": 0.43,
+  "selected_on": "validation_calibrated_probabilities",
+  "validation_f1_at_threshold": 0.9339546842358991
+}

@@ -35,6 +35,7 @@ import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, NamedTuple, Sequence
 
 import httpx
@@ -130,6 +131,7 @@ class OpenMeteoPredictionProvider:
         self._lock = threading.Lock()        # guards the dicts, sets and stats; held briefly
         self._arrived = threading.Condition(self._lock)
         self._underway: set[tuple[int, int, int]] = set()  # cell days being downloaded
+        self._active: dict[tuple[int, int], float] = {}  # cell -> last asked of, wall clock seconds
         self.stats = {"fetch_calls": 0, "requested_points": 0, "forecast_records": 0, "failures": 0,
                       "cache_hits": 0, "cache_misses": 0, "unavailable_points": 0}
 
@@ -302,10 +304,13 @@ class OpenMeteoPredictionProvider:
         if not queries:
             return []
         keys = [(*self._cell(q.lat, q.lon), self._hour(q.time)) for q in queries]
+        now = time.time()
         with self._lock:
             known = sum(k in self._hours for k in keys)
             self.stats["cache_hits"] += known
             self.stats["cache_misses"] += len(keys) - known
+            for k in keys:
+                self._active[k[:2]] = now
         self._ensure(sorted({k[:2] for k in keys}), min(k[2] for k in keys), max(k[2] for k in keys))
         with self._lock:
             answers = [self._hours.get(k) for k in keys]
@@ -320,8 +325,52 @@ class OpenMeteoPredictionProvider:
         Gives up once ``stop()`` is true or after ``timeout_s``."""
         if end < start:
             raise ValueError("prefetch end precedes start")
-        self._ensure(sorted({self._cell(p.lat, p.lon) for p in points}), self._hour(start), self._hour(end),
-                     stop, timeout_s)
+        self.prefetch_cells({self._cell(p.lat, p.lon) for p in points}, start, end, stop=stop, timeout_s=timeout_s)
+
+    def prefetch_cells(self, cells, start: datetime, end: datetime, *, stop: Callable[[], bool] = lambda: False,
+                       timeout_s: float = math.inf, mark_active: bool = True) -> None:
+        """Like ``prefetch``, but for lattice cells already known rather than points.
+
+        Used directly by the background refresher, which tracks active cells
+        itself; shares ``_ensure`` with every other caller, so a cell already
+        fresh or already being downloaded by a live request is never asked for
+        twice. ``mark_active=False`` lets a refresh read cells without resetting
+        their own activity clock (it should not keep a cell alive forever)."""
+        cells = sorted(set(cells))
+        if mark_active:
+            now = time.time()
+            with self._lock:
+                for c in cells:
+                    self._active[c] = now
+        if not cells:
+            return
+        self._ensure(cells, self._hour(start), self._hour(end), stop, timeout_s)
+
+    def active_cells(self, within_s: float, limit: int | None = None) -> list[tuple[int, int]]:
+        """Lattice cells a real query has touched in the last ``within_s`` seconds.
+
+        ``limit`` caps how many are returned, keeping the most recently
+        touched ones first -- so a caller with a quota or batch-size ceiling
+        (e.g. the background refresher) degrades to refreshing the busiest
+        cells rather than failing the whole batch or starving live requests."""
+        cutoff = time.time() - within_s
+        with self._lock:
+            recent = [(c, seen) for c, seen in self._active.items() if seen >= cutoff]
+        if limit is not None and len(recent) > limit:
+            recent.sort(key=lambda item: item[1], reverse=True)
+            recent = recent[:limit]
+        return [c for c, _ in recent]
+
+    def forget_inactive(self, within_s: float) -> int:
+        """Drop activity tracking for cells untouched in the last ``within_s``
+        seconds, so the background refresher stops spending quota on them.
+        Returns how many were forgotten."""
+        cutoff = time.time() - within_s
+        with self._lock:
+            stale = [c for c, seen in self._active.items() if seen < cutoff]
+            for c in stale:
+                del self._active[c]
+        return len(stale)
 
 
 # --- exposure: the fog team's indices as additive costs ---
@@ -356,7 +405,18 @@ def forecast_exposure(provider: OpenMeteoPredictionProvider, formula: str = "vis
 # --- configuration and registration ---
 
 def satellite_from_env(environ=os.environ):
-    """The configured INSAT product, or the JSON test fixture, or ``None``."""
+    """The configured INSAT product, or the JSON test fixture, or ``None``.
+
+    EXPERIMENTAL / deferred (Phase 2): the adapter this wires up has never
+    been validated against a real MOSDAC product -- see
+    data_pipeline/satellite/insat.py's module docstring. Requires
+    ``FOGROUTE_ENABLE_SATELLITE=1`` in addition to an HDF/FIXTURE path, so a
+    leftover or accidentally-set path alone can never silently activate it.
+    Even when active, ``services.graph_fog_scoring.ScoringConfig.satellite_fog_weight``
+    defaults to 0.0, so the signal still has zero effect on risk/routing
+    unless a caller also explicitly opts in to a nonzero weight."""
+    if environ.get("FOGROUTE_ENABLE_SATELLITE", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
     from data_pipeline.satellite.insat import InsatHdfProduct, InsatJsonFixture
 
     def text(name, default=""):
@@ -403,3 +463,55 @@ def register_open_meteo() -> OpenMeteoPredictionProvider:
         MODEL_NAME, lambda spec, start: forecast_exposure(provider, formula), synthetic=False,
         travel_time=(lambda base, exposure: VisibilityTravelTime(base, exposure, speeds)) if slow_down else None)
     return provider
+
+
+STATION_MODEL_NAME = "station_model"
+
+
+def register_station_model(open_meteo_provider: OpenMeteoPredictionProvider):
+    """Register the ``station_model`` exposure model: the station-level XGBoost
+    predictor, spatially generalised (see ``pathfinding.station_model``), with
+    ``open_meteo_provider`` as the fallback for every query it cannot answer
+    (no nearby station, or beyond the model's 30-minute horizon).
+
+    ``FOGROUTE_STATION_ROSTER_CSV`` points at the station roster (see
+    ``data_pipeline.station_inventory``'s output). Missing or unreadable: the
+    model answers nothing and every query falls through to Open-Meteo --
+    registering ``station_model`` is then equivalent to ``open_meteo``, never
+    a crash and never a silent "clear". That is today's actual state: no
+    roster or METAR data has been fetched into this repository yet.
+
+    Unlike ``visibility``, the station model never estimates a visibility
+    figure (the trained model is a low-visibility classifier, not a
+    regressor) -- only ``combined`` reads its ``risk_score``, so that is this
+    model's formula regardless of ``FOGROUTE_FOG_INDEX``."""
+    from .api import register_exposure_model
+    from .station_model import FallbackPredictionProvider, StationModelPredictionProvider, load_station_roster
+    from .storage import load_env_file
+
+    load_env_file()
+    default_roster_path = Path(__file__).resolve().parents[1] / "data" / "raw" / "north_india_stations.csv"
+    roster_path = os.environ.get("FOGROUTE_STATION_ROSTER_CSV", "").strip() or (
+        str(default_roster_path) if default_roster_path.is_file() else "")
+    roster = []
+    if roster_path:
+        try:
+            roster = load_station_roster(roster_path)
+        except (FileNotFoundError, OSError, ValueError, KeyError) as error:
+            log.warning("station roster unavailable (%s); station_model will defer to open_meteo for every query",
+                       error)
+    station_provider = StationModelPredictionProvider(roster)
+    composite = FallbackPredictionProvider(station_provider, open_meteo_provider)
+    composite.cell_deg = open_meteo_provider.cell_deg  # reuses Open-Meteo's lattice for sampling granularity
+
+    exposure_of, units = EXPOSURE_FORMULAS["combined"]
+
+    def factory(spec, start):
+        evaluator = PredictionExposureEvaluator(
+            composite, exposure_of=exposure_of, units=units, linear=True, spacing_m=1_000.0,
+            cell_deg=composite.cell_deg, slot_s=SLOT_S, block_cells=1, block_slots=1, max_cells=MAX_FORECAST_CELLS)
+        evaluator.suggested_resolution_s = SLOT_S / 6
+        return evaluator
+
+    register_exposure_model(STATION_MODEL_NAME, factory, synthetic=False)
+    return composite

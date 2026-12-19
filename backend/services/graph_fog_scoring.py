@@ -38,7 +38,12 @@ class ScoringConfig:
     very_high_risk_threshold: float = 80.0
     fog_penalty_lambda: float = 1.0
     forecast_source_quality: float = 0.8
-    satellite_fog_weight: float = 0.2
+    # Disabled by default (Phase 2 deferral: no real MOSDAC file has ever
+    # validated the INSAT adapter against an actual product -- see
+    # data_pipeline/satellite/insat.py's module docstring). A caller may
+    # still opt in explicitly per-request via scoring_config, but no
+    # unvalidated satellite signal affects risk or routing unless asked for.
+    satellite_fog_weight: float = 0.0
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "ScoringConfig":

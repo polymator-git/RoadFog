@@ -1,5 +1,20 @@
 """Lightweight INSAT HDF feature extraction.
 
+EXPERIMENTAL, DEFERRED (Phase 2): this module's ingestion mechanics are real
+and tested (real MOSDAC filename parsing, real HDF5 decoding, both the
+documented 1-D dimension-scale and 2-D per-pixel grid conventions), but it
+has never been run against a real downloaded product -- only synthetic
+fixtures built by its own tests. Obtaining and validating a real
+3DIMG_L2C_FOG/3RIMG_L2C_FOG file is an external blocker (MOSDAC account +
+manual download). It does not affect the active production pipeline by
+default: see ``pathfinding.environment.satellite_from_env`` (requires
+``FOGROUTE_ENABLE_SATELLITE=1``) and
+``services.graph_fog_scoring.ScoringConfig.satellite_fog_weight`` (defaults
+to 0.0) -- both must be deliberately overridden for this module's output to
+influence risk or routing at all. See docs/fog-prediction-interface.md's
+"Satellite (INSAT/MOSDAC)" section for the full status and what real-data
+validation would require.
+
 MOSDAC products vary by product level and band names, so paths are explicit
 configuration rather than guessed.  ``h5py`` is optional and is only needed
 when processing a downloaded HDF5 product.
@@ -159,13 +174,27 @@ class InsatHdfProduct:
     def sample(self, latitude: float, longitude: float) -> SatelliteFeature:
         arrays = self._load()
         latitudes, longitudes = arrays["latitude"], arrays["longitude"]
-        if getattr(latitudes, "shape", None) != getattr(longitudes, "shape", None):
-            raise ValueError("INSAT latitude and longitude grids must have matching shapes")
         import numpy as np
-        squared = (latitudes - latitude) ** 2 + (longitudes - longitude) ** 2
-        squared = np.where(np.isfinite(squared), squared, np.inf)
-        index = tuple(int(i) for i in np.unravel_index(int(np.argmin(squared)), squared.shape))
-        if not squared[index] <= MAX_PIXEL_DISTANCE_DEG ** 2:
+
+        if latitudes.ndim == 1 and longitudes.ndim == 1:
+            # MOSDAC's documented convention for map-projected L2 products
+            # (e.g. 3DIMG_L2C_FOG/3RIMG_L2C_FOG): 1-D HDF5 dimension scales
+            # defining a regular grid, not a per-pixel 2-D lat/lon array. Row
+            # and column are nearest along each axis independently.
+            lat_finite, lon_finite = np.isfinite(latitudes), np.isfinite(longitudes)
+            row = int(np.argmin(np.where(lat_finite, np.abs(latitudes - latitude), np.inf)))
+            col = int(np.argmin(np.where(lon_finite, np.abs(longitudes - longitude), np.inf)))
+            index = (row, col)
+            near = (lat_finite[row] and abs(latitudes[row] - latitude) <= MAX_PIXEL_DISTANCE_DEG
+                   and lon_finite[col] and abs(longitudes[col] - longitude) <= MAX_PIXEL_DISTANCE_DEG)
+        else:
+            if latitudes.shape != longitudes.shape:
+                raise ValueError("INSAT latitude and longitude grids must have matching shapes")
+            squared = (latitudes - latitude) ** 2 + (longitudes - longitude) ** 2
+            squared = np.where(np.isfinite(squared), squared, np.inf)
+            index = tuple(int(i) for i in np.unravel_index(int(np.argmin(squared)), squared.shape))
+            near = squared[index] <= MAX_PIXEL_DISTANCE_DEG ** 2
+        if not near:
             return SatelliteFeature(latitude, longitude, self.valid_time, self.product_name, "SATELLITE", quality="MISSING",
                                     synthetic=self.synthetic)
         thermal = float(arrays["thermal"][index]) if "thermal" in arrays else None

@@ -1,6 +1,7 @@
 import asyncio
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -169,6 +170,91 @@ class GraphFogScoringTests(unittest.TestCase):
         self.assertEqual(result["nodes"][2]["arrival_time"], "2026-12-19T12:30:00Z")
         self.assertEqual(result["edges"][1]["entry_time"], "2026-12-19T12:10:00Z")
         self.assertEqual(result["edges"][1]["exit_time"], "2026-12-19T12:30:00Z")
+
+
+class SatelliteWeatherBlendTests(unittest.TestCase):
+    """Priority 3/4 of the Phase 2 checkpoint: how satellite observations
+    interact with weather, including when they disagree -- previously
+    untested (satellite_fog_weight existed in services/graph_fog_scoring.py
+    but no test exercised it)."""
+
+    CLEAR_WEATHER = {
+        "temperature_c": 22.0, "dewpoint_c": 8.0, "humidity_percent": 40.0,
+        "wind_speed_kmh": 20.0, "cloud_cover_percent": 5.0, "visibility_m": 10000.0,
+    }
+
+    def test_no_satellite_signal_is_unaffected(self):
+        result = score_weather_record(dict(self.CLEAR_WEATHER))
+        self.assertEqual(result["status"], "OK")
+        self.assertNotIn("satellite", result["data_sources"])
+
+    def test_satellite_is_disabled_by_default_even_when_a_flag_is_present(self):
+        """Phase 2 deferral: no real MOSDAC file has ever validated the INSAT
+        adapter, so satellite_fog_weight now defaults to 0.0 -- a satellite
+        flag present in the record must be a complete no-op unless a caller
+        explicitly opts in via ScoringConfig/scoring_config."""
+        self.assertEqual(ScoringConfig().satellite_fog_weight, 0.0)
+        without = score_weather_record(dict(self.CLEAR_WEATHER))["combined_road_risk_score"]
+        with_flag = score_weather_record({**self.CLEAR_WEATHER, "satellite_fog_indicator": 1})[
+            "combined_road_risk_score"]
+        self.assertEqual(without, with_flag)
+
+    def test_satellite_agreeing_with_clear_weather_stays_low(self):
+        """Exercises the blend mechanism itself via an explicit opt-in config
+        (satellite_fog_weight=0.2, the old default) -- the mechanism is kept
+        and tested even though it is off by default now."""
+        config = ScoringConfig(satellite_fog_weight=0.2)
+        record = {**self.CLEAR_WEATHER, "satellite_fog_indicator": 0}
+        clear = score_weather_record(dict(self.CLEAR_WEATHER), config)["combined_road_risk_score"]
+        agreeing = score_weather_record(record, config)["combined_road_risk_score"]
+        self.assertLessEqual(agreeing, clear + 1e-6)  # satellite confirming "no fog" cannot raise risk
+
+    def test_satellite_disagreement_fog_flagged_over_clear_weather_raises_risk(self):
+        """The satellite/weather disagreement scenario explicitly required by
+        Priority 4, under an explicit opt-in config: weather alone reads as
+        clear, but the satellite flags fog. The blend must move risk upward,
+        not ignore or average away the disagreement silently."""
+        config = ScoringConfig(satellite_fog_weight=0.2)
+        clear_only = score_weather_record(dict(self.CLEAR_WEATHER), config)
+        disagreeing = score_weather_record({**self.CLEAR_WEATHER, "satellite_fog_indicator": 1}, config)
+        self.assertGreater(disagreeing["combined_road_risk_score"], clear_only["combined_road_risk_score"])
+        # the satellite cannot swamp the weather-only score entirely on its
+        # own at weight 0.2, by design (ScoringConfig).
+        self.assertLess(disagreeing["combined_road_risk_score"], 100.0)
+
+    def test_satellite_disagreement_clear_flagged_over_foggy_weather_lowers_risk(self):
+        config = ScoringConfig(satellite_fog_weight=0.2)
+        foggy_weather = {**self.CLEAR_WEATHER, "humidity_percent": 98.0, "wind_speed_kmh": 1.0,
+                         "cloud_cover_percent": 95.0, "visibility_m": 150.0}
+        weather_only = score_weather_record(dict(foggy_weather), config)
+        disagreeing = score_weather_record({**foggy_weather, "satellite_fog_indicator": 0}, config)
+        self.assertLess(disagreeing["combined_road_risk_score"], weather_only["combined_road_risk_score"])
+
+    def test_satellite_weight_of_zero_makes_the_flag_a_no_op(self):
+        config = ScoringConfig(satellite_fog_weight=0.0)
+        without = score_weather_record(dict(self.CLEAR_WEATHER), config)["combined_road_risk_score"]
+        with_flag = score_weather_record({**self.CLEAR_WEATHER, "satellite_fog_indicator": 1}, config)[
+            "combined_road_risk_score"]
+        self.assertEqual(without, with_flag)
+
+    def test_satellite_provider_requires_explicit_enable_flag(self):
+        """A leftover FOGROUTE_INSAT_FIXTURE/HDF path alone must not silently
+        activate the experimental satellite provider -- FOGROUTE_ENABLE_SATELLITE
+        must also be set. Defense in depth alongside satellite_fog_weight=0.0."""
+        from pathfinding.environment import satellite_from_env
+        fixture_path = str(Path(__file__).resolve().parents[1]
+                           / "data_pipeline/satellite/fixtures/insat_fog_fixture.json")
+        disabled = {"FOGROUTE_INSAT_FIXTURE": fixture_path}
+        self.assertIsNone(satellite_from_env(disabled))
+        enabled = {**disabled, "FOGROUTE_ENABLE_SATELLITE": "1"}
+        self.assertIsNotNone(satellite_from_env(enabled))
+
+    def test_invalid_satellite_weight_is_rejected(self):
+        # ScoringConfig itself is a plain frozen dataclass with no
+        # __post_init__; validation lives in from_mapping (the API-facing
+        # constructor), not the dataclass constructor directly.
+        with self.assertRaises(ValueError):
+            ScoringConfig.from_mapping({"satellite_fog_weight": 1.5})
 
 
 if __name__ == "__main__":

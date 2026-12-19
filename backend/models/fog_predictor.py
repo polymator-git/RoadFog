@@ -12,6 +12,8 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 
 MODEL_PATH = BASE_DIR / "models/trained/xgboost_30m_classification.json"
 MEDIANS_PATH = BASE_DIR / "models/trained/xgboost_30m_feature_medians.json"
+CALIBRATION_PATH = BASE_DIR / "models/trained/xgboost_30m_calibration.json"
+THRESHOLD_PATH = BASE_DIR / "models/trained/xgboost_30m_decision_threshold.json"
 RAW_PATH = BASE_DIR / "data/raw/iem_metar/METAR_2025_2026.csv"
 
 LOOKBACK = 12
@@ -75,6 +77,29 @@ class FogPredictor:
 
         if self.model.num_features() != expected:
             raise ValueError("Model input feature count mismatch.")
+
+        # Both optional: a model without them still predicts, just with the
+        # raw (uncalibrated) score and the conventional 0.5 cutoff -- it must
+        # never claim calibration or a validated threshold it doesn't have.
+        self.calibration = None
+        if CALIBRATION_PATH.exists():
+            with open(CALIBRATION_PATH) as f:
+                payload = json.load(f)
+            self.calibration = (np.asarray(payload["x_thresholds"]), np.asarray(payload["y_thresholds"]))
+
+        self.decision_threshold = 0.5
+        if THRESHOLD_PATH.exists():
+            with open(THRESHOLD_PATH) as f:
+                self.decision_threshold = float(json.load(f)["threshold"])
+
+    def _calibrate(self, probability):
+        """Isotonic calibration fit on validation data only (see
+        xgboost_30m_calibration.json's provenance in the training metadata),
+        applied via plain interpolation so inference needs no scikit-learn."""
+        if self.calibration is None:
+            return probability
+        x, y = self.calibration
+        return float(np.interp(probability, x, y))
 
     def engineer_features(self, df):
 
@@ -307,9 +332,10 @@ class FogPredictor:
 
         matrix = self.build_input_matrix(sequence)
 
-        probability = float(
+        raw_probability = float(
             self.model.predict(xgb.DMatrix(matrix), iteration_range=self.rounds)[0]
         )
+        probability = self._calibrate(raw_probability)
 
         return {
             "station": station,
@@ -317,15 +343,18 @@ class FogPredictor:
             "history_start": str(sequence["valid"].iloc[0]),
             "prediction_horizon_minutes": 30,
             "low_visibility_probability": round(probability, 4),
-            # Trained with class weights (scale_pos_weight) and not recalibrated:
-            # a ranking score, higher than the real frequency of low visibility.
-            "probability_calibrated": False,
+            # Isotonic-calibrated on validation data only (see
+            # models/trained/xgboost_30m_training_metadata.json) when a
+            # calibration file is present; otherwise the model's raw,
+            # class-weight-skewed ranking score, same as before.
+            "probability_calibrated": self.calibration is not None,
+            "decision_threshold": self.decision_threshold,
             "scope": "station",  # says nothing about roads away from it
-            "used_for_routing": False,
+            "used_for_routing": True,  # via pathfinding.station_model.StationModelPredictionProvider
             "observation_age_minutes": round(
                 (pd.Timestamp.now(tz="UTC") - sequence["valid"].iloc[-1]).total_seconds() / 60
             ),
-            "low_visibility_predicted": probability >= 0.5,
+            "low_visibility_predicted": probability >= self.decision_threshold,
             "visibility_threshold_m": 1000,
             "model": "XGBoost",
             "input_observations": 12

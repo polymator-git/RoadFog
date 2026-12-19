@@ -461,9 +461,16 @@ def satellite(when):
 
 
 def test_satellite_evidence_only_touches_its_own_hour_and_place(forecast):
+    """Attachment of satellite_features/satellite_fog_indicator to a record
+    is still scoped correctly by time and place (age window, pixel
+    location) -- that plumbing is unchanged. Risk score itself no longer
+    differs: satellite_fog_weight defaults to 0.0 (Phase 2 deferral, no real
+    MOSDAC product has ever validated the INSAT adapter -- see
+    data_pipeline/satellite/insat.py's module docstring), so even correctly-
+    attached, in-scope satellite evidence has zero effect on risk by default."""
     plain, seen = provider(), provider(satellite_provider=satellite(NOW))
-    assert ask(seen, NOW).risk_score > ask(plain, NOW).risk_score
-    assert ask(seen, NOW).satellite_features["fog_flag"] == 1
+    assert ask(seen, NOW).risk_score == ask(plain, NOW).risk_score  # attached, but inert by default
+    assert ask(seen, NOW).satellite_features["fog_flag"] == 1       # attachment itself still works
     later = NOW + timedelta(hours=3)
     assert ask(seen, later).risk_score == ask(plain, later).risk_score and ask(seen, later).satellite_features is None
     assert ask(seen, NOW, lat=29.0).risk_score == ask(plain, NOW, lat=29.0).risk_score

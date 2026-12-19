@@ -15,7 +15,8 @@ from services.routing_api import fetch_routes
 from services.weather_api import ForecastUnavailable, fetch_weather
 from models.fog_estimator import estimate_fog_favourability
 from pathfinding.api import router as routing_router
-from pathfinding.environment import register_open_meteo
+from pathfinding.background_refresh import BackgroundRefresher
+from pathfinding.environment import register_open_meteo, register_station_model
 from pathfinding.forecast_field import router as field_router
 from pathfinding.navigation import router as navigation_router
 from pathfinding.regions import load_regions, store_path
@@ -42,13 +43,20 @@ CORS_ORIGINS = cors_origins()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """With FOGROUTE_READ_AHEAD=1, read the road stores into memory in the
-    background, so that the first route does not wait for a slow disk."""
+    background, so that the first route does not wait for a slow disk.
+
+    With FOGROUTE_BACKGROUND_REFRESH=1 (the default), periodically re-warm the
+    Open-Meteo cache for cells route requests have recently touched, so a later
+    nearby request finds a warm cache instead of paying forecast latency itself."""
     stopping = threading.Event()
     if os.environ.get("FOGROUTE_READ_AHEAD", "0") == "1":
         stores = (store_path(region) for region in load_regions())  # looked up in the thread: a drive may hang
         threading.Thread(target=read_ahead, args=(stores, stopping.is_set), daemon=True, name="read-ahead").start()
+    if os.environ.get("FOGROUTE_BACKGROUND_REFRESH", "1") == "1":
+        _refresher.start()
     yield
     stopping.set()
+    _refresher.stop()
 
 
 app = FastAPI(
@@ -71,7 +79,9 @@ app.add_middleware(
 app.include_router(routing_router)
 app.include_router(navigation_router)
 app.include_router(field_router)
-register_open_meteo()
+_provider = register_open_meteo()
+_station_model = register_station_model(_provider)
+_refresher = BackgroundRefresher(_provider)
 
 
 @app.get("/")

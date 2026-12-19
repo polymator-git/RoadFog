@@ -154,6 +154,40 @@ class SatelliteAndTimeDependentTests(unittest.TestCase):
             self.assertAlmostEqual(sample.brightness_temperature_k, 280.0)
             self.assertEqual(sample.valid_time.hour, 8)
 
+    def test_insat_hdf_reader_handles_1d_dimension_scale_lat_lon(self):
+        """MOSDAC's documented convention for 3DIMG_L2C_FOG/3RIMG_L2C_FOG
+        (and other map-projected L2 products): Latitude/Longitude are 1-D
+        HDF5 dimension scales over a regular grid, not a per-pixel 2-D
+        array matching the data's own shape. Confirmed via the official
+        product documentation (mosdac.gov.in/docs/INSAT3D_Products.pdf),
+        not assumed -- see Priority 3 of the Phase 2 checkpoint."""
+        h5py = pytest.importorskip("h5py")
+        import numpy as np
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "3DIMG_19DEC2026_0800_L2C_FOG.h5"
+            with h5py.File(path, "w") as handle:
+                handle.attrs["Product_Type"] = "L2C FOG"
+                # 1-D dimension scales: 3 latitude rows x 4 longitude columns,
+                # deliberately different lengths so the old shape-equality
+                # check (which this replaces) would have raised instead of
+                # reading this file at all.
+                handle.create_dataset("Latitude", data=np.array([29.0, 28.5, 28.0], dtype="f4"))
+                handle.create_dataset("Longitude", data=np.array([76.5, 77.0, 77.5, 78.0], dtype="f4"))
+                fog = handle.create_dataset("FOG", data=np.array([
+                    [0, 0, 0, 0],
+                    [0, 1, 1, 0],   # the fogged cell sits at row 1 (lat 28.5), col 1-2 (lon 77.0-77.5)
+                    [0, 0, 0, 0],
+                ], dtype="i2"))
+            product = InsatHdfProduct(path, latitude_path="Latitude", longitude_path="Longitude",
+                                      fog_path="FOG", fog_positive_values=[1], fog_negative_values=[0])
+            foggy = product.sample(28.5, 77.1)   # nearest to row 1 (lat 28.5), col 1 (lon 77.0)
+            self.assertEqual(foggy.fog_flag, 1)
+            self.assertEqual(foggy.quality, "OK")
+            clear = product.sample(29.0, 76.5)   # nearest to row 0, col 0
+            self.assertEqual(clear.fog_flag, 0)
+            far = product.sample(5.0, 5.0)       # nowhere near the grid at all
+            self.assertEqual(far.quality, "MISSING")
+
     def test_reproducible_road_route_fixture(self):
         nodes = [RoadNode(1, 28.60, 77.20), RoadNode(2, 28.61, 77.21)]
         graph = RoadGraph(nodes, [self.edge])

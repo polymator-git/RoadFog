@@ -1,4 +1,10 @@
-"""GET /api/predict-station: the trained station nowcast, kept apart from routing."""
+"""GET /api/predict-station: the trained station nowcast, directly.
+
+Routing now also consumes this model, spatially generalised and composed with
+an Open-Meteo fallback -- see pathfinding/station_model.py and
+test_station_model_provider.py -- but this endpoint's own contract (a single
+station, a 30-minute horizon, an explicitly uncalibrated probability) is
+unchanged and still tested here on its own."""
 
 import csv
 import sys
@@ -31,14 +37,26 @@ def station(tmp_path, monkeypatch):
     return TestClient(main.app)
 
 
-def test_prediction_is_labelled_as_an_uncalibrated_station_nowcast(station):
+def test_prediction_reports_its_own_calibration_and_threshold_honestly(station):
+    """probability_calibrated and the decision threshold must reflect whatever
+    calibration/threshold artifacts actually exist on disk (see
+    models/trained/xgboost_30m_calibration.json / _decision_threshold.json) --
+    never hardcoded, and never claimed unconditionally in either direction."""
+    from models.fog_predictor import CALIBRATION_PATH, THRESHOLD_PATH
+    import json as _json
+
     answer = station.get("/api/predict-station/vidp")
     assert answer.status_code == 200, answer.text
     data = answer.json()
     assert data["station"] == "VIDP" and data["prediction_horizon_minutes"] == 30
     assert 0 <= data["low_visibility_probability"] <= 1
-    assert data["probability_calibrated"] is False
-    assert data["scope"] == "station" and data["used_for_routing"] is False
+    assert data["probability_calibrated"] is CALIBRATION_PATH.exists()
+    if THRESHOLD_PATH.exists():
+        assert data["decision_threshold"] == _json.loads(THRESHOLD_PATH.read_text())["threshold"]
+    else:
+        assert data["decision_threshold"] == 0.5
+    assert data["scope"] == "station"
+    assert data["used_for_routing"] is True  # via pathfinding.station_model.StationModelPredictionProvider
     assert data["latest_observation"].startswith("2026-12-19 03:00")
 
 
@@ -59,6 +77,19 @@ def test_without_the_optional_packages_the_endpoint_says_so(monkeypatch):
     assert answer.status_code == 503 and "requirements-station.txt" in answer.text
 
 
-def test_the_station_model_is_not_a_routing_model():
+def test_the_station_model_is_wired_into_routing_via_a_fallback_composite():
+    """As of this session's integration (see .claude/plans/dreamy-foraging-key.md),
+    'station_model' IS a selectable exposure model -- but it must never present
+    itself as a replacement for Open-Meteo's spatial/temporal coverage: it has
+    to be a composite that defers to Open-Meteo for anything it cannot itself
+    answer (no nearby station, or beyond its 30-minute horizon), and it must
+    not claim to be synthetic or calibrated."""
     from pathfinding import api
-    assert not any("xgb" in name or "station" in name for name in api.EXPOSURE_MODELS)
+    assert "station_model" in api.EXPOSURE_MODELS
+    factory, synthetic = api.EXPOSURE_MODELS["station_model"]
+    assert synthetic is False
+    evaluator = factory(None, datetime.now(timezone.utc))
+    composite = evaluator.provider
+    assert composite.source == "station-model+open-meteo"
+    assert composite.primary.source == "station-model"
+    assert composite.fallback.source == "open-meteo"
