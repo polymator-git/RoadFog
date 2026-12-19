@@ -190,11 +190,12 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 ## Latency
 
 Measured on a laptop with the `open_meteo` forecast, roads and forecast loaded:
-about 0.3–1 s for 35–100 km trips and 4 s for Delhi–Chandigarh (250 km), or
-8–12 s with a three-hour departure window. The first request on a corridor also
-loads its roads and forecast: Delhi–Chandigarh then takes about 11 s. That part
-depends on the disk, and a hard disk that has not read the corridor since it
-started can need 10–30 s for the roads alone.
+under 1 s for 35–170 km trips, and for Delhi–Chandigarh (250 km) 2–5 s, or 4–9 s
+with a three-hour departure window. Detour limits and time buckets decide where in
+that range a request falls. The first request on a corridor also loads its roads
+and forecast, which adds 5–7 s for Delhi–Chandigarh if the system has read the
+store before. From a hard disk that has not, the roads alone can take 40 s; see
+`FOGROUTE_READ_AHEAD` in [routing-deployment.md](routing-deployment.md).
 
 Call `POST /api/v1/routing/prewarm` when the user picks endpoints (with
 `departure_time` it loads the forecast too),

@@ -103,7 +103,7 @@ class Chains:
         last = np.flatnonzero(in_chain & (after == NONE))
         order = np.empty(len(first), int)
         order[self.chain[last]] = last
-        self.first, self.last, self.after = first, order, after
+        self.first, self.after = first, after
         self.tail, self.head = tail[first], head[order]          # node numbers
         self.group = group[first]
         self.usable = usable[first]                              # false only for a trip's own end road

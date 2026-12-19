@@ -37,7 +37,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from ..schemas import EdgeId, Snap
+from ..schemas import Snap
 from .arrays import GraphArrays
 from .chains import Chains
 from .hops import chains_of

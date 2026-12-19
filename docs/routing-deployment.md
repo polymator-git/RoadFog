@@ -53,9 +53,10 @@ Process memory after loading one corridor graph:
 | Delhi–Panipat | 143k | 249 MB |
 | Delhi–Chandigarh | 265k | 418 MB |
 
-- Budget about 2 GB per worker process: three cached corridors of up to
-  Delhi–Chandigarh size, plus search working sets. Each worker has its own
-  cache, so memory scales with the number of workers.
+- Planning needs memory on top of that: the process peaks at about 1.1 GB for one
+  Delhi–Chandigarh request with a departure window. Budget about 3 GB per worker
+  for three cached corridors of that size and two plans at once. Each worker has
+  its own cache, so memory scales with the number of workers.
 - Searches are CPU-bound Python. Scale with workers or instances at about
   one vCPU each; a 2-vCPU, 8 GB instance with two workers fits the demo.
 - Corridors are capped at 1.5 million road segments. Longer trips are refused

@@ -133,12 +133,6 @@ class GraphArrays:
 
         return self.graph.keep("cell_groups", cell_deg, make)
 
-    def edge_between(self, u: int, v: int, weights: np.ndarray):
-        """The cheapest road from node id ``u`` to ``v``, as the tree used it."""
-        best = min((e for e in self.graph.out_edges(u) if e.id.v == v),
-                   key=lambda e: weights[self.edge_index[e.id]], default=None)
-        return None if best is None or not math.isfinite(weights[self.edge_index[best.id]]) else best.id
-
 
 def snap_starts(arrays: GraphArrays, snaps: Sequence, share, weights: np.ndarray, end: np.ndarray) -> dict[int, float]:
     """Tree starts for snapped ends: node ``end`` of each snapped road, at the
