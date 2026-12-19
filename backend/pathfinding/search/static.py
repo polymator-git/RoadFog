@@ -74,20 +74,24 @@ class FeasibleView:
 
     def __init__(self, graph: RoadGraph, policy: FeasibilityPolicy, at: datetime | None = None):
         self.graph, self.policy, self.at = graph, policy, at
-        self._edge_ok: dict[EdgeId, bool] = {}
+        # Without closures only the tags and class decide, and few combinations exist.
+        self._by_tags = type(policy) is FeasibilityPolicy and not policy.closures
+        self._edge_ok: dict = {}  # edge id, or (id of its tags, class) -> allowed
         self._out: dict[int, list[RoadEdge]] = {}
         self._next: dict[EdgeId, list[RoadEdge]] = {}
 
     def edge_allowed(self, edge: RoadEdge) -> bool:
-        ok = self._edge_ok.get(edge.id)
+        key = (id(edge.tags), edge.road_class) if self._by_tags else edge.id
+        ok = self._edge_ok.get(key)
         if ok is None:
-            ok = self._edge_ok[edge.id] = self.policy.check_edge(edge, self.at).allowed
+            ok = self._edge_ok[key] = self.policy.check_edge(edge, self.at).allowed
         return ok
 
     def _allowed_out(self, node: int) -> list[RoadEdge]:
         out = self._out.get(node)
         if out is None:
-            if self.policy.check_node(self.graph.nodes[node], self.at).allowed:
+            at = self.graph.nodes[node]
+            if (self._by_tags and not at.tags) or self.policy.check_node(at, self.at).allowed:
                 out = [o for o in self.graph.out_edges(node) if self.edge_allowed(o)]
             else:
                 out = []

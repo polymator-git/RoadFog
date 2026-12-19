@@ -304,48 +304,45 @@ _edge_cells: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # graph 
 
 
 def graph_cells(graph, cell_deg: float) -> list[tuple[int, int]]:
-    """Every lattice cell a road in ``graph`` can touch, sorted.
-
-    A straight piece of road stays inside the rectangle of cells spanned by its
-    two ends, so taking that whole rectangle misses nothing. Cached with the graph.
-    """
+    """Every lattice cell a road in ``graph`` can touch, sorted. Cached with the graph."""
     known = _cells.setdefault(graph, {})
     if cell_deg not in known:
-        _, starts, ends, _, _ = graph._segment_arrays()
-        a = np.floor(starts / cell_deg).astype(int)
-        b = np.floor(ends / cell_deg).astype(int)
-        cells = {(int(i), int(j)) for i, j in np.unique(np.concatenate((a, b)), axis=0)}
-        crossing = (a != b).any(axis=1)
-        pairs = np.unique(np.concatenate((a[crossing], b[crossing]), axis=1), axis=0)
-        for i0, j0, i1, j1 in pairs.tolist():
-            cells.update((i, j) for i in range(min(i0, i1), max(i0, i1) + 1)
-                         for j in range(min(j0, j1), max(j0, j1) + 1))
-        known[cell_deg] = sorted(cells)
+        groups = {id(cells): cells for cells in edge_cells(graph, cell_deg).values()}  # equal ones are shared
+        known[cell_deg] = sorted({cell for cells in groups.values() for cell in cells})
     return known[cell_deg]
 
 
 def edge_cells(graph, cell_deg: float) -> dict:
-    """Edge id -> every lattice cell that road can touch. Cached with the graph."""
+    """Edge id -> every lattice cell that road can touch. Cached with the graph.
+
+    A straight piece of road stays inside the rectangle of cells spanned by its
+    two ends, so taking that whole rectangle misses nothing.
+    """
     known = _edge_cells.setdefault(graph, {})
     if cell_deg not in known:
         ids, starts, ends, _, _ = graph._segment_arrays()
-        a = np.floor(starts / cell_deg).astype(int).tolist()
-        b = np.floor(ends / cell_deg).astype(int).tolist()
-        shared: dict = {}  # equal tuples are stored once
+        a = np.floor(starts / cell_deg).astype(np.int64)
+        b = np.floor(ends / cell_deg).astype(np.int64)
+        # The pieces of a road follow each other: pieces first[k] .. first[k + 1] are road k.
+        fresh = np.fromiter((x is not y for x, y in zip(ids, [None, *ids])), bool, len(ids))
+        first = np.flatnonzero(fresh)
         out: dict = {}
-        for eid, (i0, j0), (i1, j1) in zip(ids, a, b):
-            cells = out.get(eid)
-            if i0 == i1 and j0 == j1:
-                if cells is None:
-                    cells = ((i0, j0),)
-                elif (i0, j0) in cells:
-                    continue
+        shared: dict = {}  # equal tuples are stored once
+        if len(first):
+            home = a[first]
+            stays = ((a == np.repeat(home, np.diff([*first, len(ids)]), axis=0)) & (a == b)).all(axis=1)
+            alone = np.logical_and.reduceat(stays, first).tolist()
+            stops = [*first[1:].tolist(), len(ids)]
+            for k, stop, (i, j), single in zip(first.tolist(), stops, home.tolist(), alone):
+                if single:
+                    cells = ((i, j),)
                 else:
-                    cells = tuple(sorted({*cells, (i0, j0)}))
-            else:
-                cells = tuple(sorted({*(cells or ()), *((i, j) for i in range(min(i0, i1), max(i0, i1) + 1)
-                                                        for j in range(min(j0, j1), max(j0, j1) + 1))}))
-            out[eid] = shared.setdefault(cells, cells)
+                    touched = set()
+                    for (i0, j0), (i1, j1) in zip(a[k:stop].tolist(), b[k:stop].tolist()):
+                        touched.update((i, j) for i in range(min(i0, i1), max(i0, i1) + 1)
+                                       for j in range(min(j0, j1), max(j0, j1) + 1))
+                    cells = tuple(sorted(touched))
+                out[ids[k]] = shared.setdefault(cells, cells)
         known[cell_deg] = out
     return known[cell_deg]
 
