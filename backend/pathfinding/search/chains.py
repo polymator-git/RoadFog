@@ -135,6 +135,8 @@ class Chains:
         self.entering[0, head[into[~second]]] = into[~second]
         self.entering[1, head[into[second]]] = into[second]
         self.entering = self.entering[:, self.inside]
+        self._back = [self._lookup(roads, self.head, self.rest_free) for roads in self.leaving]
+        self._on = [self._lookup(roads, self.tail, self.done_free) for roads in self.entering]
 
     def tree(self, weights: np.ndarray, starts: np.ndarray, costs: np.ndarray, *, reverse: bool,
              limit: float = np.inf):
@@ -146,30 +148,34 @@ class Chains:
         out[self.anchors] = cost
         return out, previous
 
+    def _lookup(self, roads: np.ndarray, node: np.ndarray, share: np.ndarray):
+        """For one road per joining node: which nodes have one, its chain, the
+        chain's node to count from, and ``share`` of it."""
+        place = np.flatnonzero((roads != NONE) & (self.chain[roads] != NONE))
+        chain = self.chain[roads[place]]
+        return place, chain, node[chain], share[roads[place]], self.rest_metres[roads[place]]
+
     def spread_back(self, cost: np.ndarray, per_free: np.ndarray, per_metre=0.0, *, limit: float = np.inf):
         """Fill in ``cost`` (to the destination) inside chains: the rest of the
         chain at ``per_free`` a free-flow second and ``per_metre``, then on from its end."""
         best = np.full(len(self.inside), np.inf)
-        for road in self.leaving:
-            chain = self.chain[road]
-            with np.errstate(invalid="ignore"):  # entries without a road are dropped below
-                there = cost[self.head[chain]] + per_free[chain] * self.rest_free[road]
+        for place, chain, end, free, metres in self._back:
+            there = cost[end] + per_free[chain] * free
             if per_metre:
-                there = there + per_metre * self.rest_metres[road]
-            best = np.fmin(best, np.where((road == NONE) | (chain == NONE), np.inf, there))
-        cost[self.inside] = np.where(best <= limit, best, np.inf)
+                there += per_metre * metres
+            best[place] = np.minimum(best[place], there)
+        best[best > limit] = np.inf
+        cost[self.inside] = best
         return cost
 
     def spread_on(self, cost: np.ndarray, per_free: np.ndarray, limit: float = np.inf):
         """The same for costs from the origin."""
         for _ in range(2):  # chains that start inside another wait for that one
             best = np.full(len(self.inside), np.inf)
-            for road in self.entering:
-                chain = self.chain[road]
-                with np.errstate(invalid="ignore"):
-                    there = cost[self.tail[chain]] + per_free[chain] * self.done_free[road]
-                best = np.fmin(best, np.where((road == NONE) | (chain == NONE), np.inf, there))
-            cost[self.inside] = np.where(best <= limit, best, np.inf)
+            for place, chain, start, free, _ in self._on:
+                best[place] = np.minimum(best[place], cost[start] + per_free[chain] * free)
+            best[best > limit] = np.inf
+            cost[self.inside] = best
         return cost
 
     def between(self, u: int, v: int, weights: np.ndarray) -> list[int] | None:
