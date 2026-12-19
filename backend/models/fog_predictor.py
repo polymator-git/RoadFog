@@ -320,6 +320,8 @@ class FogPredictor:
             # Trained with class weights (scale_pos_weight) and not recalibrated:
             # a ranking score, higher than the real frequency of low visibility.
             "probability_calibrated": False,
+            "scope": "station",  # says nothing about roads away from it
+            "used_for_routing": False,
             "observation_age_minutes": round(
                 (pd.Timestamp.now(tz="UTC") - sequence["valid"].iloc[-1]).total_seconds() / 60
             ),

@@ -260,7 +260,10 @@ def predict_station_endpoint(station: str):
 
     Not used for routing: it needs six hours of observations from a known
     station, so it cannot score an arbitrary road or a later arrival time."""
-    from models.fog_predictor import ObservationsUnavailable, predict_station  # loads xgboost: only when asked
+    try:  # loads pandas and xgboost: optional, and only when asked
+        from models.fog_predictor import ObservationsUnavailable, predict_station
+    except ImportError:
+        raise HTTPException(status_code=503, detail="the station model is not installed (requirements-station.txt)")
 
     try:
         return {"project": "FogRoute", **predict_station(station.upper())}

@@ -1,4 +1,11 @@
+import os
+
 import pytest
+
+# Most tests drive the engine with made-up fog, which a server refuses unless
+# told otherwise. Tests of the real defaults remove these again.
+os.environ["FOGROUTE_DEFAULT_EXPOSURE_MODEL"] = "synthetic"
+os.environ["FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE"] = "1"
 
 from pathfinding.geo import haversine_m
 from pathfinding.graph import RoadGraph

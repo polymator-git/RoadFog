@@ -535,7 +535,7 @@ def test_concurrent_open_meteo_requests_agree(open_meteo):
 def test_status_lists_the_model_as_real():
     status = http().get("/api/v1/routing/status").json()
     assert "open_meteo" in status["exposure_models"] and "open_meteo" not in status["synthetic_exposure_models"]
-    assert status["default_exposure_model"] == "synthetic" and status["algorithms"] == ["time_dependent_astar"]
+    assert status["algorithms"] == ["time_dependent_astar"]
 
 
 def test_station_model_without_observations_says_so_without_paths(monkeypatch, tmp_path):

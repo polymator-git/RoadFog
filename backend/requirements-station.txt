@@ -1,0 +1,8 @@
+# Optional: the trained station model (GET /api/predict-station) and INSAT HDF5
+# products. Without them the endpoint answers 503; routing is unaffected.
+-r requirements.txt
+h5py==3.16.0
+pandas==3.1.2
+python-dateutil==4.0.0
+scipy==1.18.1
+xgboost==3.4.1

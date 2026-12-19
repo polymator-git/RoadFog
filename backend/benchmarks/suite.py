@@ -25,6 +25,7 @@ separately to catch overfitting.
 import argparse
 import json
 import math
+import os
 import random
 import resource
 import statistics
@@ -32,6 +33,8 @@ import subprocess
 import sys
 import time
 from datetime import timedelta
+
+os.environ.setdefault("FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE", "1")  # these benchmarks use made-up fog
 
 TUNING_CASES = ["delhi-local", "delhi-gurugram", "panipat-karnal", "delhi-chandigarh"]
 HELD_OUT_CASES = ["ambala-chandigarh", "delhi-panipat", "sonipat-rohtak", "chandigarh-ludhiana"]

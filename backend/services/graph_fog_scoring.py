@@ -279,6 +279,7 @@ def score_weather_record(record: Mapping[str, Any], config: ScoringConfig | None
             "satellite_features": satellite,
         },
         "data_sources": [source] + ([record.get("satellite_source")] if record.get("satellite_source") else []),
+        "synthetic": bool((satellite or {}).get("synthetic") or record.get("synthetic")),
         "predicted_visibility_m": record.get("visibility_m"),
         "valid_time": record.get("valid_time"),
         "visibility_status": visibility_status,

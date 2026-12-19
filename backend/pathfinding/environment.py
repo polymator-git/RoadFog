@@ -66,7 +66,7 @@ def _satellite_dict(sample) -> dict | None:
         return sample
     fields = ("latitude", "longitude", "source", "data_type", "brightness_temperature_k",
               "brightness_temperature_difference_k", "fog_indicator", "fog_flag", "cloud_mask", "quality_flag",
-              "quality")  # not its provenance, which names server files
+              "quality", "synthetic")  # not its provenance, which names server files
     return {name: getattr(sample, name) for name in fields if getattr(sample, name, None) is not None}
 
 

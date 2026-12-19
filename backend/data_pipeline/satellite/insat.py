@@ -31,6 +31,7 @@ class SatelliteFeature:
     quality_flag: int | None = None
     quality: str = "UNKNOWN"
     provenance: dict | None = None
+    synthetic: bool = False  # made-up or sample data, never an observation
 
 
 def _utc(value):
@@ -70,13 +71,27 @@ def inspect_hdf_product(path: str | Path) -> dict:
                 "datasets": datasets}
 
 
+def _says_made_up(value) -> bool:
+    words = re.split(r"[^a-z]+", value.lower()) if isinstance(value, str) else ()
+    return any(word in ("fixture", "sample", "synthetic", "simulated", "mock", "dummy", "test") for word in words)
+
+
 MAX_PIXEL_DISTANCE_DEG = 0.1  # about 11 km; beyond this a pixel says nothing about the place
 
 
 class InsatHdfProduct:
     """Read configured HDF datasets and sample the nearest valid pixel."""
 
-    synthetic = False
+    @property
+    def synthetic(self) -> bool:
+        """True when the file's name or attributes call it a sample, test or fixture."""
+        if _says_made_up(self.path.name) or _says_made_up(self.product_name):
+            return True
+        try:
+            metadata = self._load()["metadata"]
+        except (OSError, RuntimeError, KeyError):
+            return False  # unreadable: it contributes no data either
+        return any(_says_made_up(value) for value in metadata.values())
 
     def __init__(self, path: str | Path, *, latitude_path: str, longitude_path: str,
                  thermal_path: str | None = None, secondary_thermal_path: str | None = None,
@@ -151,7 +166,8 @@ class InsatHdfProduct:
         squared = np.where(np.isfinite(squared), squared, np.inf)
         index = tuple(int(i) for i in np.unravel_index(int(np.argmin(squared)), squared.shape))
         if not squared[index] <= MAX_PIXEL_DISTANCE_DEG ** 2:
-            return SatelliteFeature(latitude, longitude, self.valid_time, self.product_name, "SATELLITE", quality="MISSING")
+            return SatelliteFeature(latitude, longitude, self.valid_time, self.product_name, "SATELLITE", quality="MISSING",
+                                    synthetic=self.synthetic)
         thermal = float(arrays["thermal"][index]) if "thermal" in arrays else None
         if thermal is not None and not math.isfinite(thermal):
             thermal = None
@@ -181,7 +197,8 @@ class InsatHdfProduct:
                                 fog_indicator=indicator,
                                 fog_flag=fog_flag, cloud_mask=cloud_mask, quality_flag=quality_flag,
                                 quality="OK" if any(value is not None for value in (thermal, fog_flag, cloud_mask)) else "MISSING",
-                                provenance={"file": str(self.path), "pixel_index": index, "metadata": arrays.get("metadata", {})})
+                                provenance={"file": str(self.path), "pixel_index": index, "metadata": arrays.get("metadata", {})},
+                                synthetic=self.synthetic)
 
 
 class InsatJsonFixture:
@@ -202,13 +219,13 @@ class InsatJsonFixture:
     def sample(self, latitude: float, longitude: float, valid_time=None) -> dict:
         pixels = self.payload.get("pixels", [])
         if not pixels:
-            return {"source": self.source, "fog_flag": None, "quality": "MISSING"}
+            return {"source": self.source, "synthetic": True, "fog_flag": None, "quality": "MISSING"}
         def squared(item):
             return (float(item["lat"]) - latitude) ** 2 + (float(item["lon"]) - longitude) ** 2
         pixel = min(pixels, key=squared)
         if squared(pixel) > MAX_PIXEL_DISTANCE_DEG ** 2:
-            return {"source": self.source, "fog_flag": None, "quality": "MISSING"}
-        return {"source": self.source, "data_type": "SATELLITE", "valid_time": self.valid_time.isoformat(),
+            return {"source": self.source, "synthetic": True, "fog_flag": None, "quality": "MISSING"}
+        return {"source": self.source, "synthetic": True, "data_type": "SYNTHETIC", "valid_time": self.valid_time.isoformat(),
                 "fog_flag": pixel.get("fog_flag"), "fog_indicator": pixel.get("fog_indicator", pixel.get("fog_flag")),
                 "brightness_temperature_k": pixel.get("brightness_temperature_k"),
                 "brightness_temperature_difference_k": pixel.get("brightness_temperature_difference_k"),

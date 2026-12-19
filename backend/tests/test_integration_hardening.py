@@ -251,6 +251,14 @@ def test_real_model_is_not_flagged(monkeypatch):
     assert data["status"] == "ok" and flags(data) == (False, False, {False}, False)
 
 
+def test_product_defaults_are_the_real_forecast_and_no_synthetic(monkeypatch):
+    monkeypatch.delenv("FOGROUTE_DEFAULT_EXPOSURE_MODEL")
+    monkeypatch.delenv("FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE")
+    assert api.default_exposure_model() == "open_meteo" and api.synthetic_allowed() is False
+    r = client(engine()[0]).post("/api/v1/optimize-route", json=body(exposure={"model": "synthetic"}))
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "synthetic_exposure_disabled"
+
+
 def test_default_model_from_environment(monkeypatch):
     monkeypatch.setitem(api.EXPOSURE_MODELS, "fog_real",
                         (lambda spec, start: PredictionExposureEvaluator(RealProvider()), False))

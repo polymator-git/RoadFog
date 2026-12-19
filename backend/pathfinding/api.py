@@ -18,8 +18,10 @@ synthetic: at the top level (``synthetic_exposure``), on each route's
 exposure and in the warnings. Synthetic-ness is read from the evaluator
 itself as well as from the registration, so a mock wrapped under another
 name is still flagged. ``FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`` rejects
-synthetic models outright (for production); ``FOGROUTE_DEFAULT_EXPOSURE_MODEL``
-picks the model used when a request names none. Exposure is an uncalibrated
+synthetic models outright, and is the default: demos and tests opt in with 1.
+``FOGROUTE_DEFAULT_EXPOSURE_MODEL`` (default ``open_meteo``) picks the model used
+when a request names none. A model that fails leaves exposure unknown; another
+model never stands in for it. Exposure is an uncalibrated
 comparison aid, never a probability of fog or of an accident, and no route
 is described as safe.
 
@@ -94,7 +96,7 @@ class FogPatch(BaseModel):
 
 
 class ExposureSpec(BaseModel):
-    model: str | None = Field(default=None, description="default: FOGROUTE_DEFAULT_EXPOSURE_MODEL or synthetic")
+    model: str | None = Field(default=None, description="default: FOGROUTE_DEFAULT_EXPOSURE_MODEL or open_meteo")
     patches: list[FogPatch] = Field(default_factory=list, max_length=100)
     coverage_hours: float | None = Field(default=None, gt=0, le=240,
                                          description="forecast valid from the earliest departure for this long")
@@ -247,11 +249,11 @@ def _env_flag(name: str, default: bool) -> bool:
 def default_exposure_model() -> str:
     from .storage import load_env_file
     load_env_file()
-    return os.environ.get("FOGROUTE_DEFAULT_EXPOSURE_MODEL", "").strip() or "synthetic"
+    return os.environ.get("FOGROUTE_DEFAULT_EXPOSURE_MODEL", "").strip() or "open_meteo"
 
 
 def synthetic_allowed() -> bool:
-    return _env_flag("FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE", True)
+    return _env_flag("FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE", False)
 
 
 def is_synthetic(evaluator) -> bool:

@@ -1,6 +1,10 @@
-import numpy as np
-import pandas as pd
 import unittest
+
+import numpy as np
+import pytest
+
+pd = pytest.importorskip("pandas")
+pytest.importorskip("xgboost")
 
 from models.fog_predictor import (
     observations_path,

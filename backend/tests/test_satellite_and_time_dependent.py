@@ -3,6 +3,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from data_pipeline.satellite.insat import InsatHdfProduct, InsatJsonFixture, inspect_hdf_product
 from pathfinding.algorithms import ALGORITHM_REGISTRY
 from pathfinding.forecast import FogPrediction
@@ -106,9 +108,30 @@ class SatelliteAndTimeDependentTests(unittest.TestCase):
         self.assertEqual(sample["fog_flag"], 1)
         self.assertTrue(sample["provenance"]["fixture"])
         self.assertEqual(sample["source"], "INSAT-fixture")
+        self.assertIs(sample["synthetic"], True)
+        self.assertEqual(sample["data_type"], "SYNTHETIC")
+        far = fixture.sample(10.0, 70.0, self.when)
+        self.assertEqual((far["quality"], far["synthetic"]), ("MISSING", True))
+
+    def test_a_sample_hdf_product_is_marked_synthetic(self):
+        h5py = pytest.importorskip("h5py")
+        import numpy as np
+        with tempfile.TemporaryDirectory() as directory:
+            def product(name, **attributes):
+                path = Path(directory) / name
+                with h5py.File(path, "w") as handle:
+                    handle.attrs.update(attributes)
+                    for key, value in (("Latitude", 28.6), ("Longitude", 77.2), ("FOG", 1)):
+                        handle.create_dataset(key, data=np.array([[value]], dtype="f4"))
+                return InsatHdfProduct(path, latitude_path="Latitude", longitude_path="Longitude", fog_path="FOG",
+                                       fog_positive_values=[1], valid_time="2026-12-19T00:00:00Z")
+            real = product("3DIMG_19DEC2026_0800_L2C_FOG.h5", Product_Type="L2C FOG")
+            self.assertFalse(real.synthetic or real.sample(28.6, 77.2).synthetic)
+            for made_up in (product("sample_fog.h5"), product("3DIMG.h5", Source="Synthetic scene")):
+                self.assertTrue(made_up.synthetic and made_up.sample(28.6, 77.2).synthetic)
 
     def test_insat_hdf_reader_applies_metadata_and_explicit_fog_codes(self):
-        import h5py
+        h5py = pytest.importorskip("h5py")
         import numpy as np
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "3DIMG_19DEC2026_0800_L2C_FOG.h5"
