@@ -145,7 +145,8 @@ Open-Meteo data is licensed CC BY 4.0. Keep the credit in the data notice.
 ### Synthetic fog
 
 For demos and tests without a forecast, start the backend with
-`FOGROUTE_DEFAULT_EXPOSURE_MODEL=synthetic`. The app then sends made-up fog
+`FOGROUTE_DEFAULT_EXPOSURE_MODEL=synthetic` and
+`FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=1`. The app then sends made-up fog
 patches from `src/lib/demoFog.ts` with each search.
 
 - The patches are fixed banks around a few places that thin out after sunrise.

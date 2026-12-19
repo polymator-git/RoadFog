@@ -1,6 +1,7 @@
 
 import os
-
+import threading
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
@@ -16,7 +17,8 @@ from models.fog_estimator import estimate_fog_favourability
 from pathfinding.api import router as routing_router
 from pathfinding.environment import register_open_meteo
 from pathfinding.navigation import router as navigation_router
-from pathfinding.storage import load_env_file
+from pathfinding.regions import load_regions, store_path
+from pathfinding.storage import load_env_file, read_ahead
 
 DEFAULT_CORS_ORIGINS = ("http://localhost:3000", "http://localhost:5173")
 
@@ -35,7 +37,21 @@ def cors_origins(environ=None) -> list[str]:
 
 CORS_ORIGINS = cors_origins()
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """With FOGROUTE_READ_AHEAD=1, read the road stores into memory in the
+    background, so that the first route does not wait for a slow disk."""
+    stopping = threading.Event()
+    if os.environ.get("FOGROUTE_READ_AHEAD", "0") == "1":
+        stores = (store_path(region) for region in load_regions())  # looked up in the thread: a drive may hang
+        threading.Thread(target=read_ahead, args=(stores, stopping.is_set), daemon=True, name="read-ahead").start()
+    yield
+    stopping.set()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="FogRoute API",
     description="Weather-powered road fog estimation prototype",
     version="0.1.0",

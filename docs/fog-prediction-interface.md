@@ -100,8 +100,8 @@ send `"exposure": {"model": "fog_v1"}`, or the server sets
   flagged, and the server logs a warning.
 - Flagged responses carry `synthetic_exposure: true`, `exposure.synthetic: true`
   on every route, `provenance.exposure.synthetic: true` and a warning.
-- In production set `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`. Every synthetic
-  request is then refused with 422 `synthetic_exposure_disabled`.
+- Unless `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=1` is set, every synthetic request
+  is refused with 422 `synthetic_exposure_disabled`.
 
 ## The `open_meteo` model
 

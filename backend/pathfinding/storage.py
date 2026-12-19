@@ -202,3 +202,22 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+READ_BLOCK = 8 << 20
+
+
+def read_ahead(paths, stop=lambda: False) -> int:
+    """Read files once from start to end so the operating system has them in
+    memory. A first corridor otherwise seeks all over a store, which takes a
+    hard disk far longer than reading all of it in order. Returns the bytes
+    read; a file that cannot be read is left to the request that needs it."""
+    total, block = 0, bytearray(READ_BLOCK)
+    for path in paths:
+        try:
+            with open(path, "rb", buffering=0) as file:
+                while not stop() and (count := file.readinto(block)):
+                    total += count
+        except OSError:
+            continue
+    return total

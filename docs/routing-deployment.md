@@ -39,7 +39,8 @@ Environment variables, which may also be set in `backend/.env` (see
 | `FOGROUTE_FORECAST_CELL_DEG` | 0.1 | Forecast grid; smaller cells use more of the Open-Meteo quota |
 | `FOGROUTE_METAR_CSV` | `backend/data/raw/iem_metar/METAR_2025_2026.csv` | Observations for the station model; without them it answers 503 |
 | `FOGROUTE_INSAT_*` | unset | Optional satellite product; see `satellite_from_env` in `pathfinding/environment.py` |
-| `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE` | 1 | Set 0 in production to refuse mock fog data (422) |
+| `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE` | 0 | Set 1 to allow mock fog data in demos and tests; refused otherwise (422) |
+| `FOGROUTE_READ_AHEAD` | 0 | Set 1 to read the road stores into the page cache in the background at start-up. On a hard disk this takes 18 s for 0.77 GB; without it, the first Delhi–Chandigarh request can wait 40 s for its roads. Only useful if the stores fit into free memory |
 
 ## Memory and CPU
 
@@ -83,8 +84,7 @@ process. Nearby endpoints share a cached graph: corridors are anchored to a
 `open_meteo`, a real weather forecast scored with heuristic indices, is
 registered at start-up and is the default (see
 `docs/fog-prediction-interface.md`). If it cannot be reached, exposure is unknown
-and nothing is recommended; the server never falls back to synthetic fog. In
-production also set `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`.
+and nothing is recommended; the server never falls back to synthetic fog.
 
 The server needs outbound HTTPS to `api.open-meteo.com`. Terms of its free
 service, checked in December 2026:
