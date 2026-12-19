@@ -17,10 +17,13 @@ SNAP_TIE_M = 5.0
 MAX_SNAP_TIERS = 5
 
 
-def snap_tiers(graph, policy, point, max_snap_m, at) -> list[list[Snap]]:
-    """Feasible candidates grouped by near-equal distance."""
+def snap_tiers(graph, policy, point, max_snap_m, at, pieces=None) -> list[list[Snap]]:
+    """Feasible candidates grouped by near-equal distance; only on the given
+    connected ``pieces`` of the network, if any are named."""
     tiers: list[list[Snap]] = []
     for snap in graph.nearest_edges(point, max_snap_m):
+        if pieces is not None and graph.piece_of(snap.edge_id) not in pieces:
+            continue
         if not policy.check_edge(graph.edges[snap.edge_id], at).allowed:
             continue
         if tiers and snap.distance_m - tiers[-1][0].distance_m <= SNAP_TIE_M:

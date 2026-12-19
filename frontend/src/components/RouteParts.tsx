@@ -1,6 +1,6 @@
 import { adviceText, exposureShort, fogLengthText, peakExposure, forecastText, reasonText, score, versus, visibilityText, whereText } from '../lib/describe'
 import { isFog, type RouteView } from '../lib/journey'
-import { clockOf, distance, duration, plusSeconds } from '../lib/time'
+import { clockOf, clockSince, distance, duration, plusSeconds } from '../lib/time'
 import { useMedia, WIDE } from '../lib/useMedia'
 import { detourFor, useJourney } from '../state/journeyContext'
 import { DepartureChart } from './DepartureChart'
@@ -40,7 +40,7 @@ export function RouteList() {
             </span>
             <span className="route-time">
               <b>{duration(route.api.drive_s)}</b>
-              <small>{other ? `${other.time}, arrive ${clockOf(route.api.arrival)}` : `Arrive ${clockOf(route.api.arrival)}`}</small>
+              <small>{other ? `${other.time}, arrive ${clockSince(route.api.departure, route.api.arrival)}` : `Arrive ${clockSince(route.api.departure, route.api.arrival)}`}</small>
             </span>
             <span className="route-fog">
               <ExposureBar route={route} peak={peak} />
@@ -163,7 +163,7 @@ export function RouteDetails() {
   if (!route || !view) return null
   const rows: [string, string][] = [
     ['Leave', clockOf(route.api.departure)],
-    ['Arrive', clockOf(route.api.arrival)],
+    ['Arrive', clockSince(route.api.departure, route.api.arrival)],
     ['Driving', duration(route.api.drive_s)],
     ['Distance', distance(route.api.length_m)],
     ['Road with fog predicted', fogLengthText(route)],

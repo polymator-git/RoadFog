@@ -59,6 +59,7 @@ from .traversal import find_feasible_path, snap_tiers
 log = logging.getLogger("fogroute.routing")
 MAX_WINDOW = timedelta(hours=24)
 FORECAST_MARGIN = timedelta(hours=24)  # shortest period after the last departure whose forecast is loaded
+FAR_SNAP_M = 1000.0                    # how far to look for a road that joins the other end, if the nearest ones do not
 SLOWEST_TRIP_MPS = 10.0                # straight-line pace a longer trip is assumed to keep
 
 
@@ -224,6 +225,21 @@ class RoutingEngine:
         self.cache = GraphCache(cache_size)
         self.anchor_deg = anchor_deg
 
+    @staticmethod
+    def _joined_ends(graph, policy, request, start, ends, pieces):
+        """Snaps of both ends on one network, moving as little as possible to a road
+        somewhat farther away; ``None`` if there is none within ``FAR_SNAP_M``."""
+        def near(place, on):
+            return snap_tiers(graph, policy, place, max(FAR_SNAP_M, request.max_snap_m), start, on)
+
+        origins, destinations = near(request.origin, pieces[1]), near(request.destination, pieces[0])
+        if origins and (not destinations or origins[0][0].distance_m <= destinations[0][0].distance_m):
+            return origins, ends[1]
+        if destinations:
+            return ends[0], destinations
+        both = near(request.origin, {0}), near(request.destination, {0})  # 0: the main network
+        return both if all(both) else None
+
     def _graph(self, provider, origin, destination, policy, at, max_snap_m, probe=None, on_load=None):
         """Corridor graph with a feasible connection, widening as needed.
 
@@ -330,6 +346,13 @@ class RoutingEngine:
                                  graph)
             here, there = ({graph.piece_of(s.edge_id) for tier in tiers for s in tier} for tiers in ends)
             if None not in here | there and not here & there:
+                # Paths inside a palace ground or a campus are often a piece of their own.
+                nearest, ends = ends, self._joined_ends(graph, policy, request, start, ends, (here, there))
+                for name, old, new in zip(("start", "destination"), nearest, ends or ()):
+                    if new is not old:
+                        warnings.add(f"the roads nearest to the {name} do not join the road network; the route uses"
+                                     f" one {new[0][0].distance_m:.0f} m away")
+            if ends is None:
                 raise _NoWay("no_road_connection", "no road joins these places: they are on separate parts of the"
                              " road network", graph)
             prepare = getattr(exposure, "prepare", None)

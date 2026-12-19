@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { verdict } from '../lib/describe'
 import { PLACES } from '../lib/places'
 import { recentTrips, type RecentTrip } from '../lib/recent'
-import { clockOf, distance, duration } from '../lib/time'
+import { clockOf, clockSince, distance, duration } from '../lib/time'
 import { useJourney } from '../state/journeyContext'
 import { FogStrip } from './FogStrip'
 import { Icon } from './Icon'
@@ -93,7 +93,7 @@ export function Summary() {
       <p className="a-time">
         <strong>{duration(selected.api.drive_s)}</strong> ({distance(selected.api.length_m)})
         <span>
-          {clockOf(selected.api.departure)} – {clockOf(selected.api.arrival)}
+          {clockOf(selected.api.departure)} – {clockSince(selected.api.departure, selected.api.arrival)}
         </span>
       </p>
       <p>{verdict(selected, view)}</p>

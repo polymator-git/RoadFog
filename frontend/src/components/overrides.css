@@ -34,8 +34,10 @@
 }
 .a-summary .a-time {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 7px;
+  gap: 0 7px;
+  white-space: nowrap;
   margin-bottom: 2px;
   color: var(--ink);
   font-size: 1.375rem;
@@ -48,7 +50,6 @@
   margin-left: auto;
   color: var(--ink2);
   font-size: 0.9375rem;
-  white-space: nowrap;
 }
 .a-summary .a-caution {
   display: flex;

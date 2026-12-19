@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { tripTitle } from '../lib/describe'
-import { clockOf, distance, duration } from '../lib/time'
+import { clockOf, clockSince, distance, duration } from '../lib/time'
 import { useJourney, type PickTarget } from '../state/journeyContext'
 import { Icon } from './Icon'
 import './directions.css'
@@ -100,7 +100,7 @@ export function RouteActions() {
     requestAnimationFrame(() => reveal(id))
   }
   const share = async () => {
-    const text = `${tripTitle(trip)} by ${selected.name}: leave ${clockOf(departure)}, arrive ${clockOf(arrival)}. ${duration(drive_s)}, ${distance(length_m)}.${view.synthetic ? ' Synthetic fog data, not a forecast.' : ''}`
+    const text = `${tripTitle(trip)} by ${selected.name}: leave ${clockOf(departure)}, arrive ${clockSince(departure, arrival)}. ${duration(drive_s)}, ${distance(length_m)}.${view.synthetic ? ' Synthetic fog data, not a forecast.' : ''}`
     try {
       if ('share' in navigator) await navigator.share({ title: 'FogRoute', text })
       else {

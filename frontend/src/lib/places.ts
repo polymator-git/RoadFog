@@ -7,7 +7,7 @@ export interface Place extends LatLon {
 
 /**
  * The API has no place search, so common towns ship with the app; anywhere
- * else can be picked on the map. All lie in the built region (Northern India).
+ * else can be picked on the map. Whether a server has roads there is its to say.
  */
 export const PLACES: Place[] = [
   { name: 'Delhi', area: 'Connaught Place', lat: 28.6315, lon: 77.2167 },
@@ -46,6 +46,37 @@ export const PLACES: Place[] = [
   { name: 'Alwar', area: 'Rajasthan', lat: 27.553, lon: 76.6346 },
   { name: 'Ajmer', area: 'Rajasthan', lat: 26.4499, lon: 74.6399 },
   { name: 'Bikaner', area: 'Rajasthan', lat: 28.0229, lon: 73.3119 },
+  { name: 'Mumbai', area: 'Maharashtra', lat: 18.9438, lon: 72.8353 },
+  { name: 'Pune', area: 'Maharashtra', lat: 18.5286, lon: 73.8746 },
+  { name: 'Nagpur', area: 'Maharashtra', lat: 21.1458, lon: 79.0882 },
+  { name: 'Nashik', area: 'Maharashtra', lat: 19.9975, lon: 73.7898 },
+  { name: 'Bengaluru', area: 'Karnataka', lat: 12.9766, lon: 77.5993 },
+  { name: 'Mysuru', area: 'Karnataka', lat: 12.3052, lon: 76.6552 },
+  { name: 'Mangaluru', area: 'Karnataka', lat: 12.8698, lon: 74.8431 },
+  { name: 'Hubballi', area: 'Karnataka', lat: 15.3505, lon: 75.1385 },
+  { name: 'Chennai', area: 'Tamil Nadu', lat: 13.0823, lon: 80.2755 },
+  { name: 'Coimbatore', area: 'Tamil Nadu', lat: 11.0018, lon: 76.9628 },
+  { name: 'Madurai', area: 'Tamil Nadu', lat: 9.9252, lon: 78.1198 },
+  { name: 'Hyderabad', area: 'Telangana', lat: 17.385, lon: 78.4867 },
+  { name: 'Vijayawada', area: 'Andhra Pradesh', lat: 16.5175, lon: 80.6198 },
+  { name: 'Visakhapatnam', area: 'Andhra Pradesh', lat: 17.7231, lon: 83.3013 },
+  { name: 'Kochi', area: 'Kerala', lat: 9.9816, lon: 76.2999 },
+  { name: 'Thiruvananthapuram', area: 'Kerala', lat: 8.4875, lon: 76.9525 },
+  { name: 'Panaji', area: 'Goa', lat: 15.4989, lon: 73.8278 },
+  { name: 'Ahmedabad', area: 'Gujarat', lat: 23.0258, lon: 72.5873 },
+  { name: 'Surat', area: 'Gujarat', lat: 21.1959, lon: 72.8302 },
+  { name: 'Vadodara', area: 'Gujarat', lat: 22.3072, lon: 73.1812 },
+  { name: 'Rajkot', area: 'Gujarat', lat: 22.3039, lon: 70.8022 },
+  { name: 'Bhopal', area: 'Madhya Pradesh', lat: 23.2599, lon: 77.4126 },
+  { name: 'Indore', area: 'Madhya Pradesh', lat: 22.7196, lon: 75.8577 },
+  { name: 'Raipur', area: 'Chhattisgarh', lat: 21.2514, lon: 81.6296 },
+  { name: 'Bhubaneswar', area: 'Odisha', lat: 20.2705, lon: 85.8334 },
+  { name: 'Kolkata', area: 'West Bengal', lat: 22.5726, lon: 88.3639 },
+  { name: 'Siliguri', area: 'West Bengal', lat: 26.7271, lon: 88.3953 },
+  { name: 'Patna', area: 'Bihar', lat: 25.6093, lon: 85.1376 },
+  { name: 'Ranchi', area: 'Jharkhand', lat: 23.3441, lon: 85.3096 },
+  { name: 'Guwahati', area: 'Assam', lat: 26.1445, lon: 91.7362 },
+  { name: 'Port Blair', area: 'Andaman and Nicobar Islands', lat: 11.6683, lon: 92.7378 },
 ]
 
 export function metresBetween(a: LatLon, b: LatLon): number {

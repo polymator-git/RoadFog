@@ -70,6 +70,10 @@ from .context import SearchContext, TimedFeasibility  # noqa: F401  (re-exported
 from .static import ENTERED, GOAL, START
 
 DEFAULT_TIME_RESOLUTION_S = 60.0
+# A search allowed a tolerance also ends once its route is proven to be this close to the best
+# and this many roads were looked at: by share, or by cost, in which 1 is the baseline's time or
+# exposure (twice next to no fog is next to no fog). Only trips of many hours through fog get that far.
+SETTLE_GAP, SETTLE_COST, SETTLE_AFTER = 0.03, 0.01, 150_000
 TREE_REPAIRS = 3     # see ``tree_route``
 TREE_DETOUR = 1e3    # cost factor on a road that made a tree's route infeasible
 
@@ -218,6 +222,7 @@ class _Search:
         self.resolution = resolution
         self.max_duration_s = max_duration_s
         self.max_labels_per_state, self.max_labels, self.deadline = max_labels_per_state, max_labels, deadline
+        self.settled = False
         self.unknown_exposure, self.unknown_penalty_per_s = unknown_exposure, unknown_penalty_per_s
         self.edge_factors = edge_factors or {}
         self.counters = dict(expanded=0, pushed=0, labels=0, max_labels_at_state=0,
@@ -362,6 +367,8 @@ class _Search:
         elif self.edge_factors:
             cost_left = self.context.weighted_bound(destinations, w_left, w_dist, self.edge_factors)
         limit = self.cost_cap if fallback is None else min(self.cost_cap, fallback.g)
+        work = counters["expanded"] + (SETTLE_AFTER if self.tolerance and ahead is not None else math.inf)
+        good_enough = max((1.0 + SETTLE_GAP) * self.least, self.least + SETTLE_COST)
         hops = None
         if self.resolution and not self.edge_factors and self.unknown_exposure == "avoid":
             hops = Hops.of(self.context)
@@ -411,6 +418,9 @@ class _Search:
             f, _, _, _, key, label = heapq.heappop(heap)
             if best.get(key) is not label:
                 continue  # superseded
+            if counters["expanded"] >= work and fallback is not None and fallback.g <= good_enough:
+                self.settled = True  # little left to gain, and slow to find
+                return fallback
             if f >= limit and counters["expanded"]:
                 # Everything left costs at least as much (within the tolerance).
                 self.capped = fallback is None or self.cost_cap < fallback.g
@@ -619,11 +629,12 @@ def search_route(
         gap = None
         if search.tolerated or search.least:
             gap = tolerance
-            if cost is not None and (search.truncated or search.capped):
+            if cost is not None and (search.truncated or search.capped or search.settled):
                 gap = cost / search.least - 1.0 if search.least > 0 else None
         stats = TimeDependentStats(mode, resolution, **search.counters, truncated=search.truncated,
                                    seconds=time.perf_counter() - began,
-                                   tolerance=tolerance if search.tolerated else 0.0, gap=gap)
+                                   tolerance=(max(tolerance, gap) if search.settled else tolerance)
+                                   if search.tolerated else 0.0, gap=gap)
         result = TimeDependentRoute(path, cost, start, arrival, stats)
         if not edge_factors and not search.truncated:
             context.results[key] = result
@@ -675,7 +686,8 @@ def search_route(
             warnings.add(f"approximate: time-bucketed search ({resolution:g} s buckets,"
                          f" {search.counters['approximate_merges']} merges); may not be optimal")
         if search.tolerated:
-            warnings.add(f"approximate: a search may miss the best route by up to {tolerance:.0%}")
+            warnings.add("approximate: a search ended with little left to gain" if search.settled else
+                         f"approximate: a search may miss the best route by up to {tolerance:.0%}")
         if search.truncated:
             warnings.add("search truncated by label or time limits; may not be optimal")
         if mode == "node-only":

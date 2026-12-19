@@ -9,14 +9,13 @@ from datetime import datetime, timezone
 
 import pytest
 
-from pathfinding.corridor import CoverageError, route_with_expansion
+from pathfinding.corridor import CoverageError
 from pathfinding.evaluation import evaluate_route
 from pathfinding.feasibility import FeasibilityPolicy
 from pathfinding.forecast import ClearExposure
 from pathfinding.optimizer import RouteRequest, RoutingEngine
 from pathfinding.regions import RegionRegistry, load_regions
 from pathfinding.schemas import Coordinate
-from pathfinding.search.static import FreeFlowTimeCost, astar
 from pathfinding.travel_time import FreeFlowTravelTime
 
 # Places, and the kilometres a sensible route between them has. Nothing in the engine depends on these.
@@ -43,21 +42,20 @@ def test_regional_route(case):
         provider = registry.select(origin, destination)
     except CoverageError:
         pytest.skip("not in a built region")
-    policy = FeasibilityPolicy()
-    graph, path = route_with_expansion(provider, origin, destination, policy)
-    loaded = time.monotonic() - started
-    assert path.status == "ok", path
-    result = evaluate_route(
-        graph, path, datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc),
-        FreeFlowTravelTime(), ClearExposure(), policy=policy,
-    )
-    assert result.valid, result.problems
-    fastest = astar(graph, policy, origin, destination, FreeFlowTimeCost(graph))
-    assert least <= fastest.path.length_m / 1000 <= most
-    print(f"\n{case}: region={provider.region} nodes={len(graph.nodes)} edges={len(graph.edges)}"
-          f" corridor={graph.metadata['corridor']} path_edges={len(path.edges)}"
-          f" km={path.length_m / 1000:.1f} drive_min={result.metrics.drive_s / 60:.0f}"
-          f" seconds={loaded:.1f}")
+    engine = RoutingEngine(lambda a, b: provider)
+    depart = datetime(2026, 12, 20, 0, 30, tzinfo=timezone.utc)
+    plan = engine.plan(RouteRequest(origin, destination, depart, max_routes=3), ClearExposure())
+    assert plan.status == "ok" and plan.routes
+    for route in plan.routes:  # replayed from scratch: one-ways, restrictions, barriers, vehicle limits
+        result = evaluate_route(plan.graph, route.candidate.path, depart, FreeFlowTravelTime(), ClearExposure(),
+                                policy=FeasibilityPolicy())
+        assert result.valid, result.problems
+    fastest = min(plan.routes, key=lambda r: r.candidate.evaluation.metrics.drive_s)
+    assert least <= fastest.candidate.path.length_m / 1000 <= most
+    assert fastest.candidate.path.origin.distance_m <= 1000 and fastest.candidate.path.destination.distance_m <= 1000
+    print(f"\n{case}: region={provider.region} edges={len(plan.graph.edges)} routes={len(plan.routes)}"
+          f" km={fastest.candidate.path.length_m / 1000:.1f} drive_min={fastest.candidate.evaluation.metrics.drive_s / 60:.0f}"
+          f" seconds={time.monotonic() - started:.1f}")
 
 
 @pytest.mark.regional

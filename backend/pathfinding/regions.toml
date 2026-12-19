@@ -9,3 +9,10 @@ source_url = "https://download.geofabrik.de/asia/india/northern-zone-latest.osm.
 poly_url = "https://download.geofabrik.de/asia/india/northern-zone.poly"
 timezone = "Asia/Kolkata"
 min_connected = 0.95
+
+[regions.india]
+name = "India (Geofabrik)"
+source_url = "https://download.geofabrik.de/asia/india-latest.osm.pbf"
+poly_url = "https://download.geofabrik.de/asia/india.poly"
+timezone = "Asia/Kolkata"
+min_connected = 0.95

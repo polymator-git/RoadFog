@@ -211,6 +211,34 @@ def test_tolerance_is_a_guarantee_and_is_reported():
         assert capped.stats.truncated and capped.path.status == "ok"  # falls back to a route it knows
 
 
+def test_a_long_search_settles_for_a_route_proven_close_and_says_how_close(monkeypatch):
+    from pathfinding.search import time_dependent
+
+    monkeypatch.setattr(time_dependent, "SETTLE_AFTER", 1)
+    monkeypatch.setattr(time_dependent, "SETTLE_GAP", 1e6)
+    settled = 0
+    for seed in range(12):
+        graph = random_graph(seed, size=7)
+        field = random_field(seed, graph)
+        context = SearchContext(graph, CAR, VisibilityTravelTime(FREE, field, spacing_m=100), field, DEPART,
+                                Coordinate(28.001, 77.001), Coordinate(28.028, 77.028), max_snap_m=600)
+        unit = ReferenceScales(1.0, 1.0, 1.0)
+        fastest = search_route(context, ObjectiveWeights(time=1.0), unit)
+        if fastest.path.status != "ok":
+            continue
+        options = dict(time_resolution_s=0, max_labels_per_state=10**6,
+                       max_duration_s=1.3 * (fastest.arrival - DEPART).total_seconds())
+        weights = ObjectiveWeights(time=0.1, exposure=1.0)
+        early = search_route(context, weights, unit, tolerance=0.001, **options)
+        best = search_route(context, weights, unit, **options)  # no tolerance: never settles
+        assert best.stats.exact and best.cost <= early.cost + 1e-9
+        assert early.cost <= (1 + early.stats.gap) * best.cost + 1e-9 and not early.stats.truncated
+        if any("little left to gain" in w for w in early.path.warnings):
+            settled += 1
+            assert early.stats.gap > 0.001 and not early.stats.exact
+    assert settled >= 3
+
+
 @pytest.mark.parametrize("speeds", [True, False])
 @pytest.mark.parametrize("seed", range(6))
 def test_forecast_bound_is_admissible_along_real_routes(seed, speeds):

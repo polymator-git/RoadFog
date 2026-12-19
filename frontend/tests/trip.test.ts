@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError, errorFromBody } from '../src/api/errors'
 import { adviceText, exposureShort, forecastText, verdict, visibilityText } from '../src/lib/describe'
+import { clockSince } from '../src/lib/time'
 import { buildJourney } from '../src/lib/journey'
 import { buildRequest, isComplete, NEW_TRIP, settleNow, toRequestWindow } from '../src/state/journeyContext'
 import { LABEL, placeLabels } from '../src/map/labels'
@@ -8,6 +9,14 @@ import { RECORDED, SAMPLE_TRIP } from './sample'
 
 const journeys = Object.entries(RECORDED).map(([name, response]) => [name, buildJourney(response, null)] as const)
 const journey = (name: string) => journeys.find(([n]) => n === name)![1]
+
+describe('clock times', () => {
+  it('say when a drive ends on another day', () => {
+    expect(clockSince('2026-12-20T14:00:00+05:30', '2026-12-20T18:19:00+05:30')).toBe('18:19')
+    expect(clockSince('2026-12-20T22:00:00+05:30', '2026-12-21T02:15:00+05:30')).toBe('02:15 +1 day')
+    expect(clockSince('2026-12-30T14:00:00+05:30', '2027-01-01T01:00:00+05:30')).toBe('01:00 +2 days')
+  })
+})
 
 describe('requests', () => {
   it('sends a window only for a flexible departure', () => {

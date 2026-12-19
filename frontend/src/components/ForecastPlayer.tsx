@@ -3,7 +3,7 @@ import { changeAgainst, exposureChange, score } from '../lib/describe'
 import { LEVEL_LABEL, type RouteView } from '../lib/journey'
 import { nearestPlace } from '../lib/places'
 import { conditionAt, departureSpan, forecastEnd, tripSpan } from '../lib/playback'
-import { clockOf, distance, plusSeconds, regionIso } from '../lib/time'
+import { clockOf, clockSince, distance, plusSeconds, regionIso } from '../lib/time'
 import { toRequestWindow, useForecastTime, useJourney } from '../state/journeyContext'
 import { Icon } from './Icon'
 import { TimeDistance } from './TimeDistance'
@@ -25,7 +25,7 @@ function Readout({ route }: { route: RouteView }) {
     <dl className="player-readout">
       <div>
         <dt>Forecast for</dt>
-        <dd>{clockOf(regionIso(at))}</dd>
+        <dd>{clockSince(route.api.departure, regionIso(at))}</dd>
       </div>
       <div>
         <dt>Your vehicle</dt>
@@ -36,7 +36,7 @@ function Readout({ route }: { route: RouteView }) {
             </>
           ) : seconds >= route.api.drive_s ? (
             <>
-              Arrived <small>Expected at {clockOf(route.api.arrival)}</small>
+              Arrived <small>Expected at {clockSince(route.api.departure, route.api.arrival)}</small>
             </>
           ) : (
             moment && (

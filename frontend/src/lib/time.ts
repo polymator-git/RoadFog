@@ -7,6 +7,12 @@ const OFFSET_MS = 5.5 * 3_600_000
 export const dateOf = (iso: string) => iso.slice(0, 10)
 export const clockOf = (iso: string) => iso.slice(11, 16)
 
+/** The clock at ``iso`` on a trip that left at ``departure``, with the days passed: "06:15 +1 day". */
+export function clockSince(departure: string, iso: string): string {
+  const days = Math.round((Date.parse(dateOf(iso)) - Date.parse(dateOf(departure))) / 86_400_000)
+  return days > 0 ? `${clockOf(iso)} +${days} day${days > 1 ? 's' : ''}` : clockOf(iso)
+}
+
 export const toRegionIso = (date: string, time: string) => `${date}T${time}:00${REGION_OFFSET}`
 
 export function regionIso(ms: number): string {

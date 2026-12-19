@@ -10,11 +10,17 @@ Requirements for running the routing API (`backend/`) on AWS or any Linux host.
 ## Road data
 
 - Each region is one read-only SQLite store, `stores/<region>.v2.sqlite`
-  (0.2 GB for the Northern Zone of India). The OSM extract it is built from is only needed for rebuilding.
+  (0.2 GB for the Northern Zone of India, 1.3 GB for `india`, the whole country).
+  The OSM extract it is built from is only needed for rebuilding.
   Stores of the first format (`<region>.sqlite`) are no longer read: build them
   again, then delete them.
 - Build stores offline with `python -m pathfinding.ingest <region-id>` and
-  upload them. Regions are listed in `backend/pathfinding/regions.toml`; more
+  upload them. The command downloads the extract, works in files next to the
+  store, and publishes the store only once it passes its checks; a store already
+  there stays in use until then. `india` downloads 1.7 GB and took 26 minutes on
+  a laptop with a hard disk; `india-northern` took 3. Keep 12 GB of disk and, for
+  `india`, 4.1 GB of memory free. To cap the memory, use
+  `systemd-run --user --scope -p MemoryMax=5G -p MemorySwapMax=0 python -m pathfinding.ingest india`. Regions are listed in `backend/pathfinding/regions.toml`; more
   coverage means more stores, not code changes. A route must start and end
   in one region; where several hold both ends, the smallest is used.
 - Keep stores on a block volume (EBS gp3 or instance storage), not an S3 or
@@ -22,6 +28,15 @@ Requirements for running the routing API (`backend/`) on AWS or any Linux host.
   lie near each other in the file, so a hard disk is workable. Keep the
   master copy in S3 in the deployment region and sync it to the volume at boot.
 - A rebuilt store gets a new `built_at`, which invalidates cached graphs automatically.
+
+## Weather forecasts
+
+The free Open-Meteo service allows 600 places a minute, 5,000 an hour and 10,000
+a day per address. A new corridor asks for one place per 0.1° square on its
+roads: about 140 for Bikaner–Amritsar, 270 for Delhi–Ludhiana, at most about 500 for trips
+across the country, whose squares are larger (`coverage.forecast.grid_deg`).
+That is some 40–70 new corridors a day. Past the limit, routes are still
+returned, with unknown fog and no recommendation. A public service needs a paid plan.
 
 ## Configuration
 
@@ -56,9 +71,14 @@ Process memory after loading one corridor graph:
 | Delhi–Chandigarh | 158k | 223 MB |
 | Delhi–Ludhiana | 207k | 258 MB |
 
+Between ends more than 150 km away a corridor holds only secondary roads and
+bigger, and beyond 400 km only primary roads and bigger, so Delhi–Bengaluru
+(2,090 km) has 691k edges.
+
 - Planning needs memory on top of that: the process peaks at 0.8 GB over three
   fresh 250–480 km requests with a departure window. Budget about 1.5 GB per
-  worker for three cached corridors and two plans at once. Each worker has its
+  worker for three cached corridors and two plans at once, or 4 GB if trips across
+  the country are expected: one through a night of fog peaks at 2.8 GB. Each worker has its
   own cache, so memory scales with the number of workers.
 - Searches are CPU-bound Python. Scale with workers or instances at about
   one vCPU each; a 2-vCPU, 8 GB instance with two workers fits the demo.

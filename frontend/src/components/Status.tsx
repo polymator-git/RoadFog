@@ -9,7 +9,7 @@ import './status.css'
 const ERRORS: Record<ApiErrorKind, { title: string; help: string }> = {
   unreachable: { title: 'Can’t reach the routing server', help: 'Check your connection and that the FogRoute server is running, then try again.' },
   timeout: { title: 'The search took too long', help: 'Long trips take the most work. Try again, or allow a shorter detour.' },
-  outside_coverage: { title: 'That trip is outside the map', help: 'FogRoute covers Northern India for now. Choose a start and destination inside it.' },
+  outside_coverage: { title: 'That trip is outside the map', help: 'This server has no road map for one of those places. FogRoute covers India only.' },
   too_large: { title: 'That trip is too long to plan', help: 'Split it into shorter legs and plan each one.' },
   roads_unavailable: { title: 'Road data is offline', help: 'The server is running but can’t read its road map. Try again in a few minutes.' },
   no_forecast_model: { title: 'No fog forecast on this server', help: 'Routes can’t be compared without one. Ask whoever runs the server to turn a fog model on.' },
@@ -19,6 +19,7 @@ const ERRORS: Record<ApiErrorKind, { title: string; help: string }> = {
 
 const EMPTY: Record<string, { title: string; help: string }> = {
   no_route: { title: 'No route fits these limits', help: 'Allow a longer detour, or move the start or destination closer to a main road.' },
+  no_road_connection: { title: 'No road connects these places', help: 'They are on separate road networks, such as an island and the mainland. Choose places that a road joins.' },
   timeout: { title: 'No route found in time', help: 'The search stopped before finding any route. Try again, or allow a shorter detour.' },
   origin_snap_failed: { title: 'No road near your start', help: 'Choose a starting point closer to a road.' },
   destination_snap_failed: { title: 'No road near your destination', help: 'Choose a destination closer to a road.' },

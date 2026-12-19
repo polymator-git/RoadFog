@@ -14,6 +14,7 @@ from pathfinding.forecast import FogZone, PredictionQuery, SyntheticFogExposure
 from pathfinding.optimizer import GraphCache, RouteRequest, RoutingEngine
 from pathfinding.prediction import MockFogProvider, PredictionExposureEvaluator
 from pathfinding.schemas import Coordinate
+from pathfinding.geo import haversine_m
 from pathfinding.graph import RoadGraph
 from test_static_search import random_graph
 from test_time_dependent import CAR, DEPART, FORK, FORK_DESTINATION, FORK_ORIGIN, FREE, at, fork_graph
@@ -165,26 +166,45 @@ def test_no_route_is_structured():
     assert r.json()["coverage"]["roads"]["status"] == "destination_snap_failed"
 
 
-def test_places_on_separate_networks_are_told_apart_without_widening_the_search():
+def islands(piece, keep=lambda node: True):
+    """A road grid whose stretches are on the network ``piece(node, node)`` says."""
+    plain = random_graph(3, size=7)
+
     class Islands(RoadGraph):
         def piece_of(self, edge_id):
-            return int(self.nodes[edge_id.u].lon > 77.02)
+            return piece(self.nodes[edge_id.u], self.nodes[edge_id.v])
 
-    plain, loads = random_graph(3, size=7), []
+    g = Islands(plain.nodes.values(), [e for e in plain.edges.values()
+                                       if keep(plain.nodes[e.id.u]) and keep(plain.nodes[e.id.v])])
+    corners = sorted((n.lon + n.lat, n.lat, n.lon) for n in plain.nodes.values())
+    (_, a, b), (_, c, d) = corners[0], corners[-1]
+    return g, body(origin={"lat": a, "lon": b}, destination={"lat": c, "lon": d})
 
-    def load():
-        loads.append(1)
-        return Islands(plain.nodes.values(), plain.edges.values())
 
-    provider = FakeProvider(load)
+def test_places_on_separate_networks_are_told_apart_without_widening_the_search():
+    g, trip = islands(lambda a, b: int(a.lon > 77.015), keep=lambda n: not 77.008 < n.lon < 77.022)
+    provider = FakeProvider(lambda: g)
     e = RoutingEngine(lambda o, d: provider, anchor_deg=0.001)  # free to widen the corridor twice
-    lons = sorted((n.lon, n.lat) for n in plain.nodes.values())
-    (west, south), (east, north) = lons[0], lons[-1]
-    trip = body(origin={"lat": south, "lon": west}, destination={"lat": north, "lon": east})
     r = client(e).post("/api/v1/optimize-route", json=trip).json()
-    assert r["status"] == "no_road_connection" and r["routes"] == [] and len(loads) == 1
+    assert r["status"] == "no_road_connection" and r["routes"] == [] and provider.loads == 1
     assert r["warnings"][0].startswith("no road joins these places")
     assert r["coverage"]["roads"]["status"] == "no_road_connection"
+
+
+@pytest.mark.parametrize("end", ["start", "destination"])
+def test_an_enclosed_place_is_reached_from_the_nearest_road_that_connects(end):
+    """Such as a palace whose paths join no street: a route to its edge, and a word about it."""
+    plain, trip = islands(lambda a, b: 0)
+    place = trip["origin" if end == "start" else "destination"]
+    g, _ = islands(lambda a, b: int((place["lat"], place["lon"]) in ((a.lat, a.lon), (b.lat, b.lon))))
+    e, _ = engine(FakeProvider(lambda: g))
+    r = client(e).post("/api/v1/optimize-route", json=trip).json()
+    assert r["status"] == "ok" and r["routes"]
+    assert any(w.startswith(f"the roads nearest to the {end} do not join") for w in r["warnings"])
+    line = r["routes"][0]["geometry"]
+    reached = line[0] if end == "start" else line[-1]
+    gap = haversine_m(Coordinate(**place), Coordinate(*reached))
+    assert 100 < gap <= 1000
 
 
 def test_status_endpoint():

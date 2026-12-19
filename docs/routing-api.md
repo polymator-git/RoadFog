@@ -158,7 +158,7 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 
 | Field | Meaning |
 |---|---|
-| `status` | `ok`, or a reason such as `no_road_connection` (the places are on separate road networks, such as an island and the mainland), `origin_snap_failed` or `destination_snap_failed` (no road for this vehicle within 250 m), `no_route`, or `timeout` (time budget spent before any route was found); then `routes` is empty and `warnings` explain |
+| `status` | `ok`, or a reason such as `no_road_connection` (the places are on separate road networks, such as an island and the mainland), `origin_snap_failed` or `destination_snap_failed` (no road for this vehicle within 250 m; if the roads there join nothing, the nearest one within 1 km that does is used, and `warnings` say so), `no_route`, or `timeout` (time budget spent before any route was found); then `routes` is empty and `warnings` explain |
 | `synthetic_exposure` | `true` when exposure comes from mock data, not a forecast |
 | `recommended` | Id of the route with the lowest objective among rankable routes; `null` when none is rankable (for example, unknown exposure) |
 | `routes[].roles` | `fastest`, `lowest_exposure`, `balanced`, `shortest`, `alternative`, `pareto`; one route can hold several. `leave_now` is the same trip without waiting, for comparison, and is never recommended |
@@ -226,6 +226,13 @@ with the `open_meteo` forecast, and a store the system has read before. Seconds:
 | Delhi–Chandigarh, 250 km | 2.1 | 3.6 | 2.5 |
 | Delhi–Ludhiana, 320 km | 2.3 | 5.2 | 2.3 |
 | Bikaner–Amritsar, 480 km | 2.1 | 4.0 | 1.6 |
+| Mumbai–Pune, 150 km | 1.8 | 2.2 | 0.5 |
+| Bengaluru–Mysuru, 140 km | 2.3 | 3.5 | 1.4 |
+| Delhi–Bengaluru, 2,090 km | 6.6 | 14.4 | 8.5 |
+
+Trips of many hours through fog are the slowest: Delhi–Bengaluru through a
+made-up foggy night took 23–26 s. There a search ends once its route is proven to
+be within 3% of the best one (or within 1% of the fastest route's exposure).
 
 A new corridor has to download its forecast, which takes 1–3 s and varies with
 the service; it starts while the roads are being read. Further routes take about

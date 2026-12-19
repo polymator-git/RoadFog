@@ -116,27 +116,30 @@ Details: `docs/fog-prediction-interface.md`.
 
 ## Regional road store
 
-The configured region is `india-northern`, backed by the Geofabrik Northern
-Zone PBF and polygon in `backend/pathfinding/regions.toml`. Build it with:
+`backend/pathfinding/regions.toml` lists two regions: `india`, the whole country,
+and `india-northern`, Geofabrik's Northern Zone, which is quick to build. Trips
+inside both use the smaller one. Build a region with:
 
 ```bash
-PYTHONPATH=backend python -m pathfinding.ingest india-northern
+cd backend && python -m pathfinding.ingest india
 ```
 
 The command downloads the PBF and boundary into `FOGROUTE_DATA_DIR/datasets`
-(default: `$XDG_DATA_HOME/fogroute/datasets`), uses `osmium` to extract
-drivable OSM ways, and writes an indexed SQLite store to
-`FOGROUTE_DATA_DIR/stores/india-northern.sqlite`. The store preserves nodes,
-directed edges, OSM geometry, road classes, speed tags, restrictions and build
-metadata. `RegionRegistry` selects a built store covering both endpoints;
-`RegionalGraphProvider.corridor` loads a straight-line corridor, and snapping
-uses a configurable 250 m default. The current local build was validated on
-the 2026-12-17 Geofabrik extract: 3,180,265 nodes, 4,072,594 stored segments,
-7,906,539 directed edges, 250 restrictions and 32,375 tagged barrier nodes.
-The spatial R-tree has 4,072,594 entries. The graph has 1,803 weakly connected
-components; the largest contains 99.5744% of nodes. The configured Northern
-Zone polygon does not cover Lucknow, so Delhi–Lucknow requires another
-regional extract.
+(default: `$XDG_DATA_HOME/fogroute/datasets`) and writes
+`FOGROUTE_DATA_DIR/stores/<region>.v2.sqlite`. Roads are cut into blocks of
+0.05° cells, with coarser levels that hold only bigger roads, joined across side
+roads, for the middle of long trips. Turn restrictions are shared by all blocks.
+`RegionRegistry` selects a built store covering both endpoints, and
+`RegionalGraphProvider.corridor` loads a straight-line corridor from it.
+
+Every road knows which connected part of the network it is on. Two places on
+different parts get `no_road_connection` without a search. Snapping looks 250 m
+around a place, or up to 1 km if the roads found there join nothing.
+
+A store is published only if its main roads are connected (`min_connected`) and
+its blocks can be read back. On the extract of 2026-12-18, `india` has
+22,634,974 stretches and 44,114,982 directed edges, and 98.9% of the length of
+its main roads is on one network.
 
 ## Time-dependent guarantees
 

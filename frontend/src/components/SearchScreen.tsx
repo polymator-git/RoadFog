@@ -226,7 +226,7 @@ export function SearchScreen() {
           : failed
             ? 'Online search is not answering, so only larger towns are listed. You can also choose on the map.'
             : typed && options.length === 0
-              ? 'Nothing found in Northern India. Try another spelling, or clear the search to choose on the map.'
+              ? 'Nothing found in India. Try another spelling, or clear the search to choose on the map.'
               : ''}
       </p>
     </div>

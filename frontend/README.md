@@ -1,6 +1,6 @@
 # FogRoute web
 
-React and TypeScript client for FogRoute. It plans a drive in Northern India,
+React and TypeScript client for FogRoute. It plans a drive in India,
 compares routes by time and predicted fog, and plays the forecast back along the
 route. It works on phones and desktops and follows the system's light or dark theme.
 

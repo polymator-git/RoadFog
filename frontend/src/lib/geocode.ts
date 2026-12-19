@@ -5,8 +5,8 @@ import type { LatLon } from '../api/types'
 // VITE_GEOCODER_URL to another Photon server, or to an empty string to search
 // only the towns that ship with the app. The public server is for light use.
 const BASE: string = import.meta.env.VITE_GEOCODER_URL ?? 'https://photon.komoot.io'
-/** West, south, east, north of the built region (Geofabrik's Northern Zone). */
-const REGION = '69.3,23.0,81.1,37.1'
+/** West, south, east, north of India, islands included. */
+const REGION = '68.0,6.5,97.5,37.2'
 
 interface Feature {
   geometry: { coordinates: [number, number] }
@@ -30,7 +30,7 @@ async function ask(path: string, signal: AbortSignal): Promise<Place[]> {
 export const canSearchOnline = BASE !== ''
 
 export const searchOnline = (query: string, signal: AbortSignal): Promise<Place[]> =>
-  ask(`/api/?${new URLSearchParams({ q: query, limit: '7', lang: 'en', bbox: REGION, lat: '29.7', lon: '76.9' }).toString()}`, signal)
+  ask(`/api/?${new URLSearchParams({ q: query, limit: '7', lang: 'en', bbox: REGION }).toString()}`, signal)
 
 /** Names a point picked on the map; falls back to the nearest town we know. */
 export async function nameOf(at: LatLon): Promise<Place> {
