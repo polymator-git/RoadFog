@@ -161,6 +161,9 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 | `recommended` | Id of the route with the lowest objective among rankable routes; `null` when none is rankable (for example, unknown exposure) |
 | `routes[].roles` | `fastest`, `lowest_exposure`, `balanced`, `shortest`, `alternative`, `pareto`; one route can hold several. `leave_now` is the same trip without waiting, for comparison, and is never recommended |
 | `routes[].vs_fastest` | On every route but the fastest: `extra_drive_s`, `extra_m`, `arrival_change_s`, `exposure_change`, `exposure_change_ratio` |
+| `recommendation` | `route` (as `recommended`), `reasons` and `cautions` as sentences, `versus_fastest` (extra time and distance, exposure avoided; `null` when the fastest route is recommended), `departure` (whether leaving later is better, and by how much), `search` (`exact`, `proven_gap`, `time_buckets_s`, `departures_complete`) and `unknown_m`, the length without a forecast |
+| `forecast` | `null` for synthetic exposure. Otherwise `provider`, `weather_model`, `retrieved_at`, `age_s`, `stale` (a newer forecast could not be loaded), `missing_share`, `valid_from` and `valid_to`. The provider does not report its model run time |
+| `routes[].fog_stretches` | The route as consecutive stretches of one `level` (`none`, `light`, `moderate`, `dense`, `unknown`): `start` and `end` coordinates, `start_m`, `end_m`, `entry`, `exit`, `duration_s`, `exposure`, `minimum_visibility_m`, `source`, `data_status` (`current`, `stale`, `unavailable`, `synthetic`) and `geometry_start`. `none` means no fog is predicted, not that the road is safe. `confidence` appears only if the model supplies one |
 | `routes[].exposure.status` | `ok`, `unavailable` or `outside_horizon`; `value` is `null` unless `ok` |
 | `routes[].fog_summary` | Only with point forecasts (`open_meteo`): `minimum_visibility_m`, `high_or_severe_segments`, `unknown_segments`, `overall_severity`. Segments then also carry `predicted_visibility_m`, `effective_speed_kmh`, `fog_score`, `severity`, `data_source` and `data_valid_time` |
 | `provenance.travel_time` | `free_flow_estimate`, or `visibility_adjusted_free_flow` when forecast visibility slows traffic |
@@ -186,13 +189,13 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 
 ## Latency
 
-Measured on a laptop with a warm graph: 0.3–3 s for 25–100 km trips, and about
-10 s for Delhi–Chandigarh (250 km), with or without a departure window. The
-first request on a corridor also loads its graph, which takes 0.5–3 s from
-local SSD.
+Measured on a laptop with the `open_meteo` forecast, roads and forecast loaded:
+about 0.3–1 s for 35–100 km trips and 4 s for Delhi–Chandigarh (250 km), or
+8–12 s with a three-hour departure window. The first request on a corridor also
+loads its roads and forecast: Delhi–Chandigarh then takes about 11 s. That part
+depends on the disk, and a hard disk that has not read the corridor since it
+started can need 10–30 s for the roads alone.
 
-With `open_meteo`, downloading a corridor's forecast adds 1–5 s every half hour. In
-haze, short trips then take about 1 s and Delhi–Chandigarh 20–30 s, or up to the
-time budget with a departure window: thousands of routes are almost equal there.
-Call `POST /api/v1/routing/prewarm` when the user picks endpoints,
+Call `POST /api/v1/routing/prewarm` when the user picks endpoints (with
+`departure_time` it loads the forecast too),
 and set the client timeout to at least `time_budget_s` + 10 s.

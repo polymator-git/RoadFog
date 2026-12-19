@@ -33,7 +33,7 @@ Environment variables, which may also be set in `backend/.env` (see
 | `FOGROUTE_CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated browser origins; set the deployed frontend's origin |
 | `FOGROUTE_GRAPH_CACHE` | 3 | Corridor graphs kept in memory per worker |
 | `FOGROUTE_MAX_CONCURRENT_PLANS` | 2 | Plans computed at once per worker; others queue |
-| `FOGROUTE_DEFAULT_EXPOSURE_MODEL` | `synthetic` | Model used when a request names none |
+| `FOGROUTE_DEFAULT_EXPOSURE_MODEL` | `open_meteo` | Model used when a request names none. `synthetic` is for demos and tests only |
 | `FOGROUTE_FOG_INDEX` | `visibility` | Exposure index of `open_meteo`: `visibility` or `combined` |
 | `FOGROUTE_VISIBILITY_SPEEDS` | 1 | Set 0 to keep free-flow speeds in fog |
 | `FOGROUTE_FORECAST_CELL_DEG` | 0.1 | Forecast grid; smaller cells use more of the Open-Meteo quota |
@@ -81,12 +81,31 @@ process. Nearby endpoints share a cached graph: corridors are anchored to a
 ## Exposure
 
 `open_meteo`, a real weather forecast scored with heuristic indices, is
-registered at start-up (see `docs/fog-prediction-interface.md`). The default is
-still synthetic exposure, which responses say. In production, set
-`FOGROUTE_DEFAULT_EXPOSURE_MODEL=open_meteo` and
-`FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`. The server then needs outbound HTTPS to
-`api.open-meteo.com`. Check its terms and daily limit: each worker keeps its own
-forecast cache, and a 250 km corridor counts as about 200 calls.
+registered at start-up and is the default (see
+`docs/fog-prediction-interface.md`). If it cannot be reached, exposure is unknown
+and nothing is recommended; the server never falls back to synthetic fog. In
+production also set `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`.
+
+The server needs outbound HTTPS to `api.open-meteo.com`. Terms of its free
+service, checked in December 2026:
+
+- Non-commercial use only. A commercial deployment needs a paid plan.
+- Fewer than 600 calls a minute, 5,000 an hour, 10,000 a day and 300,000 a month.
+- The data is licensed CC BY 4.0, so the app must credit Open-Meteo. The web
+  client does, in its data notice.
+
+Delhi–Chandigarh needs one HTTP request for 202 places. Open-Meteo does not say
+whether each place counts as a call, so assume it does: the daily limit then
+covers about 49 such downloads. Each worker keeps its own cache for 30 minutes,
+and journeys that share cells share their forecasts.
+
+To prepare a demo, load the roads and the forecast ahead of the first request:
+
+```sh
+curl -X POST localhost:8000/api/v1/routing/prewarm -H 'content-type: application/json' -d '{
+  "origin": {"lat": 28.6139, "lon": 77.2090}, "destination": {"lat": 30.7333, "lon": 76.7794},
+  "departure_time": "2026-12-20T06:00:00+05:30", "latest_departure": "2026-12-20T09:00:00+05:30"}'
+```
 
 ## Health
 

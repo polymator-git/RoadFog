@@ -107,9 +107,8 @@ evaluation and route reconstruction separate. Requests are served by
 as aliases of it. Dijkstra and static A* exist in `pathfinding/search/static.py`
 as baselines and test oracles, and are not selectable through the API.
 
-Use `exposure.model="open_meteo"` to select the real Open-Meteo adapter. The
-default remains synthetic for development compatibility and is clearly marked
-in responses. Exposure is a heuristic index times seconds driven, never a
+The real Open-Meteo adapter, `open_meteo`, is the default. Synthetic fog must be
+asked for with `exposure.model="synthetic"` and is clearly marked in responses. Exposure is a heuristic index times seconds driven, never a
 calibrated fog probability. Forecast visibility also reduces speeds through
 configurable monotonic factors, so arrival times follow from the forecast.
 Missing forecast data makes exposure unavailable; it is not treated as safe.
