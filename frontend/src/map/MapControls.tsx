@@ -4,7 +4,8 @@ import { Icon } from '../components/Icon'
 import { LEVEL_LABEL, type JourneyView, type RouteView } from '../lib/journey'
 import { clockOf, regionIso } from '../lib/time'
 import { useMedia, WIDE } from '../lib/useMedia'
-import { useForecastTime, useJourney } from '../state/journeyContext'
+import { frameAt } from '../lib/weatherField'
+import { useForecastTime, useJourney, type Weather } from '../state/journeyContext'
 
 /** Browsers only offer location on https or localhost. */
 const CAN_LOCATE = window.isSecureContext && 'geolocation' in navigator
@@ -21,6 +22,20 @@ function Switch({ label, note, checked, disabled, onChange }: { label: string; n
   )
 }
 
+const PARTLY = 'Blank where there is no forecast'
+
+function fogNote({ status, field }: Weather): string | undefined {
+  if (status === 'loading') return 'Along the routes while the area loads'
+  if (!field?.has.fog) return 'Known along the routes only'
+  return field.source.fog_coverage < 1 ? PARTLY : undefined
+}
+
+function cloudNote({ status, field }: Weather): string | undefined {
+  if (status === 'loading') return 'Loading'
+  if (!field?.has.clouds) return 'No cloud forecast for this area'
+  return field.frames.some((f) => f.values.clouds.includes(null)) ? PARTLY : undefined
+}
+
 interface ControlsProps {
   map: MapLibre
   /** Null when there is nothing to fit. */
@@ -31,7 +46,7 @@ interface ControlsProps {
 }
 
 export function MapControls({ map, onFit, moved, room }: ControlsProps) {
-  const { screen, phase, field, layers, setLayers } = useJourney()
+  const { screen, phase, field, weather, layers, setLayers } = useJourney()
   const [open, setOpen] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   // Phones zoom by pinching, so the map keeps the space.
@@ -80,12 +95,13 @@ export function MapControls({ map, onFit, moved, room }: ControlsProps) {
         </button>
         {open && (
           <div className="map-layers" role="group" aria-label="Map layers">
+            <Switch label="Fog" note={field ? undefined : fogNote(weather)} checked={layers.fog} onChange={(fog) => setLayers({ fog })} />
             <Switch
-              label="Fog area"
-              note={field ? undefined : 'This forecast only covers the routes'}
-              checked={layers.fog && field !== null}
-              disabled={!field}
-              onChange={(fog) => setLayers({ fog })}
+              label="Clouds"
+              note={field ? 'Not part of the made-up fog' : cloudNote(weather)}
+              checked={layers.clouds && !field}
+              disabled={field !== null || weather.status === 'failed' || (weather.status === 'ready' && !weather.field?.has.clouds)}
+              onChange={(clouds) => setLayers({ clouds })}
             />
             <Switch label="Other routes" checked={layers.others} onChange={(others) => setLayers({ others })} />
           </div>
@@ -125,12 +141,16 @@ export function MapControls({ map, onFit, moved, room }: ControlsProps) {
 
 /** Says which time the fog area is for, and what the route's colours mean. */
 export function MapKey({ view, route, compact }: { view: JourneyView; route: RouteView; compact: boolean }) {
-  const { field, layers } = useJourney()
+  const { field, layers, weather } = useJourney()
   const { time } = useForecastTime()
   const levels = (['none', 'light', 'moderate', 'dense', 'unknown'] as const).filter((level) => route.runs.some((run) => run.level === level))
   const stale = view.forecast?.stale ?? false
   const fog = field && layers.fog
-  if (!fog && !stale && !view.synthetic && levels.every((level) => level === 'none')) return null
+  const area = weather.field
+  const fogArea = layers.fog && area?.has.fog === true
+  const clouds = layers.clouds && area?.has.clouds === true
+  const hour = area && frameAt(area, time ?? Date.parse(route.api.departure))
+  if (!fog && !fogArea && !clouds && !stale && !view.synthetic && levels.every((level) => level === 'none')) return null
   return (
     <div className="map-key" data-compact={compact}>
       <p>
@@ -147,6 +167,19 @@ export function MapKey({ view, route, compact }: { view: JourneyView; route: Rou
             </li>
           ))}
         </ul>
+      )}
+      {area && (fogArea || clouds) && (
+        <div className="map-key-area">
+          <p>
+            {fogArea && <span><i className="map-key-haze" /> Fog</span>}
+            {clouds && <span><i className="map-key-cloud" /> Clouds</span>}
+            <span>{hour ? `forecast for ${clockOf(regionIso(hour.time))}` : 'no forecast for this time'}</span>
+          </p>
+          <small data-stale={area.source.stale}>
+            {area.source.provider === 'open-meteo' ? 'Open-Meteo' : area.source.provider}
+            {area.source.retrieved_at && `, ${area.source.stale ? 'old, from' : 'loaded'} ${clockOf(regionIso(Date.parse(area.source.retrieved_at)))}`}
+          </small>
+        </div>
       )}
     </div>
   )

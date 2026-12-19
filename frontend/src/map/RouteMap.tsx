@@ -16,6 +16,7 @@ import { LABEL, placeLabels, type Box, type LabelSpot } from './labels'
 import { MapControls, MapKey } from './MapControls'
 import { buildMapStyle, FOG, FOG_LAYER, fogFeatures, fogFilter, KEEP_CLEAR, ROUTE_HIT_LAYER, routeFeatures, ROUTES, type MapContent } from './mapStyle'
 import type { Insets } from './MapView'
+import { useWeatherLayers, WeatherContent } from './weatherLayers'
 import './map.css'
 
 setWorkerUrl(workerUrl)
@@ -113,7 +114,7 @@ const toLngLat = (at: [number, number]): [number, number] => [at[1], at[0]]
 
 export default function RouteMap({ insets }: { insets: Insets }) {
   const design = useDesign()
-  const { screen, view, selected, shown, selectedId, select, form, phase, field, layers, clock, target, setPlace, back } = useJourney()
+  const { screen, view, selected, shown, selectedId, select, form, phase, field, layers, weather, clock, target, setPlace, back } = useJourney()
   const host = useRef<HTMLDivElement>(null)
   const [map, setMap] = useState<MapLibre | null>(null)
   const [supported] = useState(() => document.createElement('canvas').getContext('webgl2') !== null)
@@ -126,14 +127,18 @@ export default function RouteMap({ insets }: { insets: Insets }) {
   const routes = showing && view ? view.routes : NO_ROUTES
   const drawn = showing ? shown : null
   const fog = showing ? field : null
+  const area = showing ? weather.field : null
+  /** Until there is an area forecast, fog is known on the routes only. */
+  const roadsOnly = showing && !field && !area?.has.fog
 
   const { origin, destination } = form
   const start = routes[0]?.line[0] ?? (origin && ([origin.lat, origin.lon] as [number, number]))
   const finish = routes[0]?.line.at(-1) ?? (destination && ([destination.lat, destination.lon] as [number, number]))
 
   const departure = drawn ? Date.parse(drawn.api.departure) : null
+  const [skies] = useState(() => new WeatherContent())
   /** Updated by the effects below, so a style rebuild always starts from what is on screen. */
-  const content = useRef<MapContent>({ routes: [], shown: null, field: null, time: null, layers, clear: { type: 'FeatureCollection', features: [] } })
+  const content = useRef<MapContent>({ routes: [], shown: null, field: null, time: null, layers, weather: skies, roadsOnly: false, clear: { type: 'FeatureCollection', features: [] } })
   const firstStyle = useRef(design)
 
   useEffect(() => {
@@ -175,9 +180,11 @@ export default function RouteMap({ insets }: { insets: Insets }) {
   // The style only changes with the design or the layers. Routes, fog and time
   // go straight to their own sources, so nothing else is recomputed.
   useEffect(() => {
-    content.current.layers = layers
+    Object.assign(content.current, { layers, roadsOnly })
     map?.setStyle(buildMapStyle(design, content.current), { diff: true })
-  }, [map, design, layers])
+  }, [map, design, layers, roadsOnly])
+
+  useWeatherLayers({ map, content: skies, field: area, layers, design, clock, departure })
 
   useEffect(() => {
     Object.assign(content.current, { routes, shown: drawn })

@@ -79,7 +79,7 @@ interface Props {
 }
 
 export function ForecastPlayer({ onClose }: Props) {
-  const { view, selected, shown, field, trip, clock, setTryDeparture, viewDeparture, phase } = useJourney()
+  const { view, selected, shown, field, weather, trip, clock, setTryDeparture, viewDeparture, phase } = useJourney()
   const ready = shown !== null
   const planned = selected ? Date.parse(selected.api.departure) : 0
   // Playback covers the trip on screen. Departures to compare are the stepper's business.
@@ -157,7 +157,9 @@ export function ForecastPlayer({ onClose }: Props) {
         </div>
       ) : (
         <p className="player-note">
-          This forecast gives fog along your route at the time you reach each place, not as a map that changes over time. Playback shows the vehicle only.
+          {weather.field?.has.fog
+            ? 'The map follows the area forecast hour by hour. The colours on your route are the fog at the time you reach each place.'
+            : 'This forecast gives fog along your route at the time you reach each place, not as a map that changes over time. Playback shows the vehicle only.'}
         </p>
       )}
       {ends !== null && ends < span.to && (

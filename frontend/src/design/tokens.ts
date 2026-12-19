@@ -39,6 +39,8 @@ export interface FogRamp {
   dense: string
   unknown: string
   haze: string
+  /** The cloud layer: cooler and bluer than the haze, so the two stay apart where they overlap. */
+  cloud: string
 }
 
 export interface Design {
@@ -57,7 +59,7 @@ export const DESIGNS: Record<Theme, Design> = {
       land: '#f2f4f6', urban: '#e8ebef', green: '#dfeae2', water: '#c3d9ea', road: '#ffffff', roadMajor: '#cdd5df', mapLine: '#b3bdca', mapLabel: '#46546a',
       route: '#1c6cf5', routeCase: '#0a3a94', alt: '#a3b7d4', altCase: '#7089ac',
     },
-    fog: { none: '#d5dce5', light: '#f5b32f', moderate: '#ea6f12', dense: '#a82a08', unknown: '#8894a5', haze: '#56677f' },
+    fog: { none: '#d5dce5', light: '#f5b32f', moderate: '#ea6f12', dense: '#a82a08', unknown: '#8894a5', haze: '#56677f', cloud: '#7fb0dd' },
   },
   dark: {
     theme: 'dark',
@@ -67,7 +69,7 @@ export const DESIGNS: Record<Theme, Design> = {
       land: '#1a2433', urban: '#202c3d', green: '#1c2e34', water: '#0e1927', road: '#2b394c', roadMajor: '#43546b', mapLine: '#4c5d76', mapLabel: '#aebdd1',
       route: '#4f94ff', routeCase: '#071225', alt: '#7a90b5', altCase: '#0c1522',
     },
-    fog: { none: '#3c4b60', light: '#ffd57c', moderate: '#ff9d42', dense: '#ff5f3a', unknown: '#8190a5', haze: '#dbe7f5' },
+    fog: { none: '#3c4b60', light: '#ffd57c', moderate: '#ff9d42', dense: '#ff5f3a', unknown: '#8190a5', haze: '#dbe7f5', cloud: '#6f93c9' },
   },
 }
 

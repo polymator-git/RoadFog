@@ -44,6 +44,7 @@ class FogPrediction:
     status: str = "ok"
     confidence: float | None = None
     coverage: str | None = None
+    cloud_cover_percent: float | None = None  # total cloud cover, for the map; routing ignores it
 
     def __post_init__(self):
         _require_aware(self.valid_time)

@@ -225,6 +225,33 @@
   border-radius: 50%;
   background: radial-gradient(var(--fog-haze) 30%, transparent 75%);
 }
+.map-key-area {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.map-key-area p {
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.map-key-area p span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.map-key-area small {
+  color: var(--ink2);
+}
+.map-key-area small[data-stale='true'] {
+  color: var(--ink);
+  font-weight: 700;
+}
+.map-key-cloud {
+  width: 16px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--fog-cloud);
+}
 
 .map-start {
   display: block;

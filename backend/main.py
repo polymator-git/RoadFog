@@ -16,6 +16,7 @@ from services.weather_api import fetch_weather
 from models.fog_estimator import estimate_fog_favourability
 from pathfinding.api import router as routing_router
 from pathfinding.environment import register_open_meteo
+from pathfinding.forecast_field import router as field_router
 from pathfinding.navigation import router as navigation_router
 from pathfinding.regions import load_regions, store_path
 from pathfinding.storage import load_env_file, read_ahead
@@ -69,6 +70,7 @@ app.add_middleware(
 
 app.include_router(routing_router)
 app.include_router(navigation_router)
+app.include_router(field_router)
 register_open_meteo()
 
 

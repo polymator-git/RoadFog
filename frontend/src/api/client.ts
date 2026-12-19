@@ -1,6 +1,6 @@
 import { demoFogPatches } from '../lib/demoFog'
 import { ApiError, errorFromBody } from './errors'
-import type { FogPatch, LatLon, OptimizeRequest, OptimizeResponse, RoutingStatus } from './types'
+import type { FogPatch, ForecastFieldResponse, LatLon, OptimizeRequest, OptimizeResponse, RoutingStatus } from './types'
 
 export interface Plan {
   response: OptimizeResponse
@@ -16,6 +16,8 @@ export interface Plan {
 export interface RoutingClient {
   optimize(request: OptimizeRequest, signal: AbortSignal): Promise<Plan>
   prewarm(origin: LatLon, destination: LatLon): void
+  /** Clouds and fog over an area (south, west, north, east) between two times. */
+  weather(area: [number, number, number, number], start: string, end: string, signal: AbortSignal): Promise<ForecastFieldResponse>
 }
 
 const BASE = '/api/v1'
@@ -60,7 +62,10 @@ function scenarioKeeper() {
   }
 }
 
+const WEATHER_KEPT_MS = 10 * 60_000
+
 export function createHttpClient(): RoutingClient {
+  const weather = new Map<string, { at: number; answer: ForecastFieldResponse }>()
   let status: RoutingStatus | null = null
   const scenario = scenarioKeeper()
 
@@ -84,6 +89,17 @@ export function createHttpClient(): RoutingClient {
       const full = patches ? { ...body, exposure: { patches } } : body
       const response = await request<OptimizeResponse>('/optimize-route', post(full), body.options.time_budget_s * 1000 + GRACE_MS, signal)
       return { response, field: response.synthetic_exposure ? patches : null }
+    },
+    async weather([south, west, north, east], start, end, signal) {
+      const query = new URLSearchParams({ south: String(south), west: String(west), north: String(north), east: String(east), start, end }).toString()
+      const kept = weather.get(query)
+      if (kept && Date.now() - kept.at < WEATHER_KEPT_MS) return kept.answer
+      const answer = await request<ForecastFieldResponse>(`/forecast/field?${query}`, {}, 20_000, signal)
+      if (answer.status === 'ok' && !answer.stale) {
+        if (weather.size >= 8) weather.delete(weather.keys().next().value!)
+        weather.set(query, { at: Date.now(), answer })
+      }
+      return answer
     },
     prewarm(origin, destination) {
       // Only speeds up the next search, so a failure here is not worth reporting.

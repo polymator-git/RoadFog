@@ -263,11 +263,14 @@ class OpenMeteoPredictionProvider:
         if visibility_risk_index(visibility) is None:
             visibility = None  # absent, negative or not a number
         known = risk is not None or visibility is not None
+        clouds = record.get("cloud_cover_percent")
+        if not isinstance(clouds, (int, float)) or not 0 <= clouds <= 100:
+            clouds = None
         # No confidence: nothing here measures one.
         return FogPrediction(valid, self.source, risk_score=risk,
                              visibility_m=None if visibility is None else float(visibility),
                              satellite_features=satellite, status="ok" if known else "unavailable",
-                             coverage="forecast")
+                             coverage="forecast", cloud_cover_percent=clouds)
 
     def predict_batch(self, queries: Sequence[PredictionQuery]) -> list[FogPrediction]:
         if not queries:
@@ -350,6 +353,7 @@ def satellite_from_env(environ=os.environ):
 
 def register_open_meteo() -> OpenMeteoPredictionProvider:
     """Register the ``open_meteo`` exposure model, configured from the environment."""
+    from . import forecast_field
     from .api import register_exposure_model
     from .storage import load_env_file
 
@@ -357,9 +361,14 @@ def register_open_meteo() -> OpenMeteoPredictionProvider:
     formula = os.environ.get("FOGROUTE_FOG_INDEX", "").strip() or "visibility"
     if formula not in EXPOSURE_FORMULAS:
         raise ValueError(f"FOGROUTE_FOG_INDEX must be one of {sorted(EXPOSURE_FORMULAS)}")
+    satellite = satellite_from_env()
     provider = OpenMeteoPredictionProvider(
         cell_deg=float(os.environ.get("FOGROUTE_FORECAST_CELL_DEG", "").strip() or 0.1),
-        satellite_provider=satellite_from_env())
+        satellite_provider=satellite)
+    exposure_of = EXPOSURE_FORMULAS[formula][0]
+    forecast_field.configure(forecast_field.FieldSource(
+        lambda step: OpenMeteoPredictionProvider(cell_deg=step, satellite_provider=satellite),
+        lambda prediction: None if (rate := exposure_of(prediction, 1.0)) is None else 100.0 * rate))
     slow_down = os.environ.get("FOGROUTE_VISIBILITY_SPEEDS", "").strip().lower() not in ("0", "false", "no", "off")
     speeds = VisibilitySpeedModel()
     register_exposure_model(

@@ -5,6 +5,7 @@ import type { FogField } from '../lib/fogField'
 import type { ClockState, ForecastClock } from '../lib/forecastClock'
 import type { JourneyView, RouteView } from '../lib/journey'
 import type { Place } from '../lib/places'
+import type { WeatherField } from '../lib/weatherField'
 import { addDays, clockOf, dateOf, regionIso, toRegionIso } from '../lib/time'
 
 export type When = 'now' | 'at' | 'flexible'
@@ -130,7 +131,14 @@ export type Snap = 'peek' | 'half' | 'full'
 
 export interface MapLayers {
   fog: boolean
+  clouds: boolean
   others: boolean
+}
+
+/** The area forecast for the trip on screen. Without one, fog is drawn along the routes only. */
+export interface Weather {
+  status: 'none' | 'loading' | 'ready' | 'failed'
+  field: WeatherField | null
 }
 
 export interface JourneyState {
@@ -157,6 +165,7 @@ export interface JourneyState {
 
 export interface Journey extends JourneyState {
   clock: ForecastClock
+  weather: Weather
   view: JourneyView | null
   selected: RouteView | null
   /** The selected route as drawn: replayed at `tryDeparture` when one is set. */

@@ -168,6 +168,29 @@ export interface OptimizeResponse {
   disclaimer: string
 }
 
+/** GET /api/v1/forecast/field: hourly clouds and fog over an area. Null is "no forecast", never "clear". */
+export interface ForecastFieldResponse {
+  status: 'ok' | 'partial' | 'unavailable'
+  synthetic: boolean
+  provider: string
+  weather_model: string
+  retrieved_at: string | null
+  age_s: number | null
+  stale: boolean
+  valid_from: string
+  valid_to: string
+  fog_coverage: number
+  /** Values run along rows, from the south-west corner. */
+  grid: { south: number; west: number; step_deg: number; rows: number; columns: number }
+  classes: { level: 'none' | 'light' | 'moderate' | 'dense'; from_index: number }[]
+  frames: {
+    valid_time: string
+    cloud_cover_percent: (number | null)[]
+    visibility_m: (number | null)[]
+    fog_index: (number | null)[]
+  }[]
+}
+
 export interface RoutingStatus {
   regions: string[]
   storage_error: string | null

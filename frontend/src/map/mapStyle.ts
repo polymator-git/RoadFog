@@ -2,7 +2,9 @@ import type { FeatureCollection } from 'geojson'
 import type { ExpressionSpecification, FilterSpecification, LayerSpecification, StyleSpecification } from 'maplibre-gl'
 import type { Design } from '../design/tokens'
 import type { FogField } from '../lib/fogField'
-import type { RouteView } from '../lib/journey'
+import { isFog, type RouteView } from '../lib/journey'
+import type { MapLayers } from '../state/journeyContext'
+import { weatherLayers, weatherSources, type WeatherContent } from './weatherLayers'
 
 // FogRoute's own map style over OpenFreeMap vector tiles (OpenStreetMap data).
 // The basemap stays quiet so three things read in order: the chosen route, the
@@ -27,7 +29,10 @@ export interface MapContent {
   shown: RouteView | null
   field: FogField | null
   time: number | null
-  layers: { fog: boolean; others: boolean }
+  layers: MapLayers
+  weather: WeatherContent
+  /** No area forecast to show: fog is then drawn as a haze along the roads it was sampled on. */
+  roadsOnly: boolean
   clear: FeatureCollection
 }
 
@@ -109,7 +114,7 @@ export function fogFeatures(field: FogField | null): FeatureCollection {
 export const FOG_LAYER = 'fog-mist'
 export const fogFilter = (time: number | null): FilterSpecification => ['all', ['<=', ['get', 'start'], time ?? 0], ['>', ['get', 'end'], time ?? 0]]
 
-/** `chosen` marks the selected route; its geometry is the real one even where routes share a road. */
+/** `chosen` marks the selected route; its geometry is the real one even where routes share a road. Other routes only tell where their fog is. */
 export function routeFeatures(routes: RouteView[], shown: RouteView | null): FeatureCollection {
   return {
     type: 'FeatureCollection',
@@ -118,7 +123,7 @@ export function routeFeatures(routes: RouteView[], shown: RouteView | null): Fea
       const drawn = chosen ? shown : route
       const coordinates = drawn.line.map(([lat, lon]) => [lon, lat])
       const whole = { level: 'whole', from: 0, to: coordinates.length - 1 }
-      return [whole, ...(chosen ? drawn.runs.filter((run) => run.level !== 'none') : [])]
+      return [whole, ...drawn.runs.filter((run) => (chosen ? run.level !== 'none' : isFog(run.level)))]
         .filter((run) => run.to > run.from)
         .map((run) => ({
           type: 'Feature' as const,
@@ -132,6 +137,7 @@ export function routeFeatures(routes: RouteView[], shown: RouteView | null): Fea
 export function buildMapStyle(design: Design, content: MapContent): StyleSpecification {
   const { fog, colors } = design
   const { layers } = content
+  const fogOnRoads = { visibility: layers.fog && content.roadsOnly ? 'visible' : 'none' } as const
   const round = { 'line-cap': 'round', 'line-join': 'round' } as const
   const whole: ExpressionSpecification = ['==', ['get', 'level'], 'whole']
   const chosen: ExpressionSpecification = ['==', ['get', 'chosen'], true]
@@ -147,6 +153,14 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
   const firstLabel = base.findIndex((layer) => layer.type === 'symbol')
   const others = { visibility: layers.others ? 'visible' : 'none' } as const
   const route: LayerSpecification[] = [
+    ...weatherLayers(content.weather, layers, design),
+    {
+      id: 'fog-on-roads', type: 'line', source: ROUTES, filter: ['all', ['!', whole], ['!=', ['get', 'level'], 'unknown']], layout: { ...round, ...fogOnRoads },
+      paint: {
+        'line-color': fog.haze, 'line-width': byZoom(6, 26, 14, 90), 'line-blur': byZoom(6, 16, 14, 50),
+        'line-opacity': ['match', ['get', 'level'], 'light', 0.3, 'moderate', 0.55, 0.8],
+      },
+    },
     {
       id: FOG_LAYER, type: 'circle', source: FOG, filter: fogFilter(content.time), layout: { visibility: layers.fog ? 'visible' : 'none' },
       paint: {
@@ -157,8 +171,8 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
       },
     },
     { id: ROUTE_HIT_LAYER, type: 'line', source: ROUTES, filter: whole, layout: round, paint: { 'line-color': colors.land, 'line-opacity': 0, 'line-width': 30 } },
-    { id: 'other-case', type: 'line', source: ROUTES, filter: other, layout: { ...round, ...others }, paint: { 'line-color': colors.altCase, 'line-width': byZoom(6, 6, 14, 13) } },
-    { id: 'other-fill', type: 'line', source: ROUTES, filter: other, layout: { ...round, ...others }, paint: { 'line-color': colors.alt, 'line-width': byZoom(6, 4, 14, 10) } },
+    { id: 'other-case', type: 'line', source: ROUTES, filter: ['all', other, whole], layout: { ...round, ...others }, paint: { 'line-color': colors.altCase, 'line-width': byZoom(6, 6, 14, 13) } },
+    { id: 'other-fill', type: 'line', source: ROUTES, filter: ['all', other, whole], layout: { ...round, ...others }, paint: { 'line-color': colors.alt, 'line-width': byZoom(6, 4, 14, 10) } },
     { id: 'route-case', type: 'line', source: ROUTES, filter: ['all', chosen, whole], layout: round, paint: { 'line-color': colors.routeCase, 'line-width': byZoom(6, 8.5, 14, 17) } },
     { id: 'level-case', type: 'line', source: ROUTES, filter: foggy, layout: round, paint: { 'line-color': colors.routeCase, 'line-width': levelWidth(3) } },
     { id: 'route-fill', type: 'line', source: ROUTES, filter: ['all', chosen, whole], layout: round, paint: { 'line-color': colors.route, 'line-width': byZoom(6, 5.5, 14, 12) } },
@@ -183,6 +197,7 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
       base: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
       [ROUTES]: { type: 'geojson', data: routeFeatures(content.routes, content.shown) },
       [FOG]: { type: 'geojson', data: fogFeatures(content.field) },
+      ...weatherSources(content.weather),
       [KEEP_CLEAR]: { type: 'geojson', data: content.clear },
     },
     layers: [

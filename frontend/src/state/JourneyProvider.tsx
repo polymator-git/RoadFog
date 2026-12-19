@@ -6,9 +6,11 @@ import { readField, replayRoute } from '../lib/fogField'
 import { ForecastClock } from '../lib/forecastClock'
 import { buildJourney } from '../lib/journey'
 import { rememberTrip } from '../lib/recent'
+import { regionIso } from '../lib/time'
+import { areaAround, readWeather } from '../lib/weatherField'
 import {
   buildRequest, hasPlaces, isComplete, JourneyContext, settleNow,
-  type Journey, type JourneyState, type MapLayers, type PickTarget, type Screen, type Snap, type TripForm,
+  type Journey, type JourneyState, type MapLayers, type PickTarget, type Screen, type Snap, type TripForm, type Weather,
 } from './journeyContext'
 
 type Action =
@@ -106,8 +108,38 @@ function initialState(form: TripForm): JourneyState {
     target: 'destination',
     snap: null,
     tryDeparture: null,
-    layers: { fog: true, others: true },
+    layers: { fog: true, clouds: false, others: true },
   }
+}
+
+const HOUR_MS = 3_600_000
+const NO_WEATHER: Weather = { status: 'none', field: null }
+
+/** The area forecast around an answer's routes while they are driven. Routes never wait for it. */
+function useWeather(client: RoutingClient, response: OptimizeResponse | null): Weather {
+  const [known, setKnown] = useState<{ of: OptimizeResponse; weather: Weather } | null>(null)
+  // Made-up fog and real clouds do not belong on one map.
+  const wanted = response && !response.synthetic_exposure && response.routes.length > 0 ? response : null
+  useEffect(() => {
+    if (!wanted) return
+    const area = areaAround(wanted.routes.map((r) => r.geometry ?? []))
+    if (!area) return
+    const abort = new AbortController()
+    const start = Math.floor(Math.min(...wanted.routes.map((r) => Date.parse(r.departure))) / HOUR_MS) * HOUR_MS
+    const end = Math.ceil(Math.max(...wanted.routes.map((r) => Date.parse(r.arrival))) / HOUR_MS) * HOUR_MS
+    client.weather(area, regionIso(start), regionIso(end), abort.signal).then(
+      (answer) => {
+        if (abort.signal.aborted) return
+        const field = readWeather(answer)
+        setKnown({ of: wanted, weather: field.has.clouds || field.has.fog ? { status: 'ready', field } : { status: 'failed', field: null } })
+      },
+      () => {
+        if (!abort.signal.aborted) setKnown({ of: wanted, weather: { status: 'failed', field: null } })
+      },
+    )
+    return () => abort.abort()
+  }, [client, wanted])
+  return useMemo(() => (!wanted ? NO_WEATHER : known?.of === wanted ? known.weather : { status: 'loading', field: null }), [wanted, known])
 }
 
 interface Entry {
@@ -181,6 +213,7 @@ export function JourneyProvider({ client, initialForm, children }: Props) {
     if (origin && destination) client.prewarm(origin, destination)
   }, [client, origin, destination])
 
+  const weather = useWeather(client, response)
   const view = useMemo(() => (response ? buildJourney(response, analysis) : null), [response, analysis])
   const selected = useMemo(() => view?.routes.find((r) => r.id === selectedId) ?? null, [view, selectedId])
   const shown = useMemo(
@@ -206,6 +239,7 @@ export function JourneyProvider({ client, initialForm, children }: Props) {
     () => ({
       ...state,
       clock,
+      weather,
       view,
       selected,
       shown,
@@ -244,7 +278,7 @@ export function JourneyProvider({ client, initialForm, children }: Props) {
       setTryDeparture: (departure) => dispatch({ type: 'try', departure }),
       setLayers: (patch) => dispatch({ type: 'layers', patch }),
     }),
-    [state, form, analysis, screen, clock, view, selected, shown, go, back, plan],
+    [state, form, analysis, screen, clock, weather, view, selected, shown, go, back, plan],
   )
 
   return <JourneyContext value={journey}>{children}</JourneyContext>
