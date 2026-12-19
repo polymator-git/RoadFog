@@ -111,11 +111,11 @@ XGBoost model (see below) and not a calibrated fog probability.
 
 | Aspect | Behaviour |
 |---|---|
-| Grid | 0.1° cells (`FOGROUTE_FORECAST_CELL_DEG`); Open-Meteo's own grid here is about 0.07° |
+| Grid | 0.1° cells (`FOGROUTE_FORECAST_CELL_DEG`); the weather model's own grid here is about 0.07° × 0.10° |
 | Time | The forecast hour nearest to the expected arrival, in half-hour slots; nothing is interpolated |
 | Coverage | Today 00:00 UTC to 7 days ahead |
-| Network | Downloaded before the search, never during it: up to 250 places per HTTP request, only places not already held, shared by all requests. Delhi–Chandigarh is 202 places in one request. Reused for 30 minutes, because the weather models behind it update every 1 to 6 hours and the response does not name its run |
-| Outage | Exposure unknown and no recommendation. A forecast up to 6 hours old stays in use and is reported as stale; failed downloads are retried after a minute |
+| Network | Downloaded before the search, never during it: up to 100 places per HTTP request, only places not already stored, shared by all requests and processes, and reused until the weather model has run again. See "Weather forecasts" in `docs/routing-deployment.md` |
+| Outage | Exposure unknown and no recommendation. A forecast of an earlier run stays in use for up to 12 hours and is reported as stale; it is shown, but no route or departure time is recommended by it; failed downloads are retried after a minute. The same holds when the call budget is used up |
 | Exposure | `visibility` (default): visibility index / 100 × seconds; 0 at 10 km or more, 1 at 200 m or less. `combined` (`FOGROUTE_FOG_INDEX`): 45% favourability + 55% visibility; about 0.1 even in clear, calm air |
 | Speeds | Free flow × 0.30 below 200 m, 0.40 below 500 m, 0.55 below 1 km, 0.70 below 2 km, 0.85 below 5 km. Uncalibrated. `FOGROUTE_VISIBILITY_SPEEDS=0` turns this off |
 | Satellite | Optional INSAT product (`FOGROUTE_INSAT_*`), blended only into the `combined` index, within one hour and about 11 km of the observation. Not validated on a live MOSDAC file |

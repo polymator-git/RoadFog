@@ -96,9 +96,11 @@ def recommendation(plan, recommended: int | None, forecast: dict | None, slowed:
     reasons, cautions = out["reasons"], out["cautions"]
     stale = bool(forecast and forecast["stale"])
     if stale:
-        cautions.append("The latest forecast could not be loaded; this uses an older one.")
+        cautions.append("The fog shown comes from an older forecast, because the latest one could not be loaded.")
     if recommended is None:
-        reasons.append("No route is recommended: the fog on them is not known well enough to compare.")
+        reasons.append("No route is recommended: the forecast is out of date, and the fog may have changed since."
+                       if stale else
+                       "No route is recommended: the fog on them is not known well enough to compare.")
         return out
     best = plan.routes[recommended]
     m, fastest = best.candidate.metrics, next((r for r in routes if "fastest" in r.roles), None)

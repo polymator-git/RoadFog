@@ -72,7 +72,8 @@ GRACE_S = 10.0
 PREWARM_TIMEOUT_S = 120.0
 MAX_CONCURRENT = int(os.environ.get("FOGROUTE_MAX_CONCURRENT_PLANS", "2"))
 SYNTHETIC_WARNING = "exposure is SYNTHETIC test data, not a forecast"
-STALE_WARNING = "STALE forecast: the latest one could not be loaded, so an older one is used"
+STALE_WARNING = "STALE forecast: the latest one could not be loaded, so an older one is shown and nothing is recommended by it"
+QUOTA_WARNING = "weather forecast allowance used up for now: forecasts that were not loaded before stay unknown"
 
 log = logging.getLogger(__name__)
 
@@ -444,6 +445,14 @@ def _forecasts(evaluation, points: list, zone) -> list[dict]:
     return out
 
 
+def _problem_json(problem, zone) -> dict | None:
+    """Why some of the forecast is old or missing, and when asking again may help."""
+    if problem is None:
+        return None
+    retry = None if problem.retry_at is None else datetime.fromtimestamp(math.ceil(problem.retry_at), timezone.utc)
+    return {"reason": problem.reason, "retry_at": _iso(retry, zone)}
+
+
 def _forecast_json(exposure, zone) -> dict | None:
     """Where the fog data comes from and how old it is; ``None`` without a forecast."""
     ask = getattr(exposure, "freshness", None)
@@ -453,7 +462,9 @@ def _forecast_json(exposure, zone) -> dict | None:
     covered = exposure.coverage()
     return {"provider": known["provider"], "weather_model": known["weather_model"],
             "retrieved_at": _iso(known["retrieved_at"], zone), "age_s": _round(known["age_s"], 0),
+            "model_run": _iso(known.get("model_run"), zone),
             "stale": known["stale"], "missing_share": _round(known["missing_share"], 3),
+            "problem": _problem_json(known.get("problem"), zone),
             "valid_from": _iso(covered[0], zone), "valid_to": _iso(covered[1], zone)}
 
 
@@ -484,7 +495,7 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
                      "synthetic": synthetic},
         "objective": {"value": _round(scored.objective.value, 4), "time": _round(scored.objective.time, 4),
                       "distance": _round(scored.objective.distance, 4),
-                      "exposure": _round(scored.objective.exposure, 4), "rankable": scored.objective.rankable},
+                      "exposure": _round(scored.objective.exposure, 4), "rankable": scored.objective.rankable and not stale},
         "approximate": cand.approximate,
         "valid": ev.valid,
         "edges": len(cand.path.edges),
@@ -640,7 +651,8 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
         },
         "graph": {k: v for k, v in plan.graph_info.items() if k != "corridor"},
         "timings": plan.timings,
-        "warnings": list(plan.warnings) + ([SYNTHETIC_WARNING] if synthetic else []) + ([STALE_WARNING] if stale else []),
+        "warnings": list(plan.warnings) + ([SYNTHETIC_WARNING] if synthetic else []) + ([STALE_WARNING] if stale else [])
+        + ([QUOTA_WARNING] if forecast and (forecast["problem"] or {}).get("reason") == "quota_exhausted" else []),
         "disclaimer": SLOWED_DISCLAIMER if slowed else DISCLAIMER,
     }
 
@@ -736,7 +748,9 @@ def _prewarm_forecast(body: PrewarmIn, graph, cancel: threading.Event) -> dict |
     if not isinstance(exposure, PredictionExposureEvaluator):
         return None
     margin = forecast_margin(body.origin.coordinate(), body.destination.coordinate())
-    exposure.prepare(graph, start, (body.latest_departure or start) + margin, stop=cancel.is_set)
+    from services.weather_quota import spending_for
+    with spending_for("prewarm"):  # leaves part of the allowance to people waiting for a route
+        exposure.prepare(graph, start, (body.latest_departure or start) + margin, stop=cancel.is_set)
     return _forecast_json(exposure, timezone.utc)
 
 
@@ -771,6 +785,18 @@ def _public_storage() -> dict:
             "free_gb": report.get("free_gb"), "stores_mb": report.get("stores", {})}
 
 
+def _weather_calls() -> dict | None:
+    """What is left of the weather service's allowance; ``None`` if this server uses no forecast."""
+    if EXPOSURE_MODELS.get(default_exposure_model(), (None, True))[1]:
+        return None
+    from services.weather_api import quota_status
+    known = quota_status()
+    if known is not None:
+        for name in ("resets_at", "refused_by_service_until"):
+            known[name] = known[name] and _iso(datetime.fromtimestamp(known[name], timezone.utc), timezone.utc)
+    return known
+
+
 @router.get("/routing/status")
 def routing_status(engine: RoutingEngine = Depends(get_engine)):
     """Service health. Public-safe: no filesystem paths, file names or error text."""
@@ -787,6 +813,6 @@ def routing_status(engine: RoutingEngine = Depends(get_engine)):
             "storage": _public_storage() if registry else None, "exposure_models": sorted(EXPOSURE_MODELS),
             "synthetic_exposure_models": sorted(k for k, (_, syn) in EXPOSURE_MODELS.items() if syn),
             "default_exposure_model": default_exposure_model(), "synthetic_exposure_allowed": synthetic_allowed(),
-            "plans": _slots.snapshot(),
+            "plans": _slots.snapshot(), "weather_calls": _weather_calls(),
             "graph_cache": {"size": len(engine.cache._graphs), "capacity": engine.cache.capacity,
                             "hits": engine.cache.hits, "misses": engine.cache.misses}}

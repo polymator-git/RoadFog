@@ -311,9 +311,15 @@ def _centres(cells: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return (cells // COLUMNS + 0.5) * CELL_DEG - 90.0, (cells % COLUMNS + 0.5) * CELL_DEG - 180.0
 
 
-def corridor_places(origin: Coordinate, destination: Coordinate, spec: CorridorSpec) -> tuple[np.ndarray, np.ndarray]:
-    """Latitudes and longitudes spread evenly over a corridor: where its roads will be, before they are read."""
-    return _centres(corridor_cells(origin, destination, spec)[0])
+def corridor_places(origin: Coordinate, destination: Coordinate, spec: CorridorSpec,
+                    provider=None) -> tuple[np.ndarray, np.ndarray]:
+    """Latitudes and longitudes spread evenly over a corridor: where its roads will be, before
+    they are read. A regional ``provider`` rules out cells its index shows to have no road, such as
+    those across a border: a forecast for them would be paid for and never used."""
+    cells = corridor_cells(origin, destination, spec)[0]
+    if isinstance(provider, RegionalGraphProvider):
+        cells = cells[np.isin(block_of(0, cells), provider._blocks)]
+    return _centres(cells)
 
 
 def corridor_cells(origin: Coordinate, destination: Coordinate, spec: CorridorSpec) -> tuple[np.ndarray, np.ndarray]:

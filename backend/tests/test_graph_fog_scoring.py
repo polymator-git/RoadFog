@@ -3,6 +3,8 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import httpx
+
 from services.graph_fog_scoring import (
     ScoringConfig,
     edge_cost,
@@ -36,29 +38,24 @@ def weather_provider(points, start, end):
 
 class GraphFogScoringTests(unittest.TestCase):
     def test_forecast_provider_batches_coordinates_and_caches(self):
-        class Response:
-            def raise_for_status(self):
-                return None
-
-            def json(self):
-                return [
-                    {"latitude": 28.6, "longitude": 77.2, "hourly": {
-                        "time": ["2026-12-19T12:00", "2026-12-19T13:00"],
-                        "temperature_2m": [10, 11], "relative_humidity_2m": [90, 91],
-                        "dew_point_2m": [9, 10], "wind_speed_10m": [3, 4],
-                        "wind_direction_10m": [180, 181], "cloud_cover": [20, 21],
-                        "visibility": [800, 900], "precipitation": [0, 0],
-                        "surface_pressure": [1000, 1001],
-                    }},
-                    {"latitude": 28.7, "longitude": 77.3, "hourly": {
-                        "time": ["2026-12-19T12:00", "2026-12-19T13:00"],
-                        "temperature_2m": [10, 11], "relative_humidity_2m": [90, 91],
-                        "dew_point_2m": [9, 10], "wind_speed_10m": [3, 4],
-                        "wind_direction_10m": [180, 181], "cloud_cover": [20, 21],
-                        "visibility": [800, 900], "precipitation": [0, 0],
-                        "surface_pressure": [1000, 1001],
-                    }},
-                ]
+        answers = [
+            {"latitude": 28.6, "longitude": 77.2, "hourly": {
+                "time": ["2026-12-19T12:00", "2026-12-19T13:00"],
+                "temperature_2m": [10, 11], "relative_humidity_2m": [90, 91],
+                "dew_point_2m": [9, 10], "wind_speed_10m": [3, 4],
+                "wind_direction_10m": [180, 181], "cloud_cover": [20, 21],
+                "visibility": [800, 900], "precipitation": [0, 0],
+                "surface_pressure": [1000, 1001],
+            }},
+            {"latitude": 28.7, "longitude": 77.3, "hourly": {
+                "time": ["2026-12-19T12:00", "2026-12-19T13:00"],
+                "temperature_2m": [10, 11], "relative_humidity_2m": [90, 91],
+                "dew_point_2m": [9, 10], "wind_speed_10m": [3, 4],
+                "wind_direction_10m": [180, 181], "cloud_cover": [20, 21],
+                "visibility": [800, 900], "precipitation": [0, 0],
+                "surface_pressure": [1000, 1001],
+            }},
+        ]
 
         class Client:
             calls = 0
@@ -72,10 +69,9 @@ class GraphFogScoringTests(unittest.TestCase):
             async def get(self, url, params):
                 self.calls += 1
                 self.params = params
-                return Response()
+                return httpx.Response(200, json=answers, request=httpx.Request("GET", url))
 
         client = Client()
-        weather_api._FORECAST_CACHE.clear()
         start = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
         with patch.object(weather_api.httpx, "AsyncClient", return_value=client):
             records = asyncio.run(weather_api.fetch_forecast_for_coordinates(

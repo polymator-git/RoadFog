@@ -42,7 +42,7 @@ from typing import Callable
 from .alternatives import AlternativesResult, Candidate, Preferences, generate_alternatives
 from .corridor import DEFAULT_EXPANSION, CorridorSpec, GraphTooLargeError
 from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, objective
-from .departure import DepartureOptions, DepartureResult, DepartureWindow, optimise_departure
+from .departure import DepartureOptions, DepartureResult, DepartureStats, DepartureWindow, optimise_departure
 from .feasibility import FeasibilityPolicy
 from .forecast import ExposureEvaluator
 from .geo import haversine_m, validate_coordinate
@@ -66,6 +66,14 @@ SLOWEST_TRIP_MPS = 10.0                # straight-line pace a longer trip is ass
 def forecast_margin(origin: Coordinate, destination: Coordinate) -> timedelta:
     """Long enough for the drive, detours included, to end inside the loaded forecast."""
     return max(FORECAST_MARGIN, timedelta(seconds=haversine_m(origin, destination) / SLOWEST_TRIP_MPS))
+
+
+def is_outdated(exposure: ExposureEvaluator) -> bool:
+    """Whether any of the loaded forecast has been superseded by one that could not be
+    loaded. It may be shown, marked as old, but nothing is chosen by it."""
+    ask = getattr(exposure, "freshness", None)
+    known = ask() if callable(ask) else None
+    return bool(known and known["stale"])
 
 
 class PlanCancelled(RuntimeError):
@@ -319,7 +327,7 @@ class RoutingEngine:
             if roads_read.is_set():
                 return  # the roads were quicker than this thread: nothing left to guess
             try:
-                exposure.anticipate(*corridor_places(request.origin, request.destination, self.specs[0]),
+                exposure.anticipate(*corridor_places(request.origin, request.destination, self.specs[0], provider),
                                     start, forecast_until, stop=halted, timeout_s=left())
             except Exception:  # only a head start: ``prepare`` asks again and reports what goes wrong
                 log.warning("early forecast download failed", exc_info=True)
@@ -397,7 +405,11 @@ class RoutingEngine:
 
         chosen, departure_result, scales = start, None, None
         window = request.window
-        if window is not None:
+        if window is not None and is_outdated(exposure):
+            # Advice to wait for fog that a newer forecast may no longer have would be worse than none.
+            departure_result = DepartureResult("outdated_forecast", None, None, (), (), None, None, DepartureStats())
+            warnings.add("departure times are not compared: the forecast in hand is out of date")
+        elif window is not None:
             options = DepartureOptions(
                 weights=request.weights, detour=request.detour, exposure_ref=request.exposure_ref,
                 wait_weight=request.wait_weight, coarse_step_s=request.departure_step_s,

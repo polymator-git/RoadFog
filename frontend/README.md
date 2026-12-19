@@ -135,9 +135,10 @@ The full contract is in [routing-api.md](../docs/routing-api.md). The client is
 
 By default the backend uses the Open-Meteo weather forecast. The app then shows:
 
-- fog along each route only, because the API does not return it for the whole map
+- fog along each route, and as a map layer where searches have loaded a forecast
 - stretches without a forecast as grey dashes, never in the colour of a clear road
-- an "old forecast" notice when the server could not load a newer one
+- an "old forecast" notice when the server could not load a newer one, and
+  the reason when a forecast is old or missing, such as a used-up allowance
 - no recommendation when the fog is not known well enough to compare routes
 
 Open-Meteo data is licensed CC BY 4.0. Keep the credit in the data notice.

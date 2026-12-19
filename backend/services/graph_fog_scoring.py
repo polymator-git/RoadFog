@@ -448,7 +448,9 @@ async def score_road_graph(graph: Mapping[str, Any], departure_time: datetime | 
         "calibration_note": "Scores are heuristic risk indices, not calibrated probabilities.",
         "nodes": node_results,
         "edges": edge_results,
-        "data_provenance": {"weather_provider": getattr(provider, "__name__", provider.__class__.__name__), "station_xgboost_used": False},
+        "data_provenance": {"weather_provider": getattr(provider, "__name__", provider.__class__.__name__), "station_xgboost_used": False,
+                            "stale": any(r.get("stale") for r in records),
+                            "problem": getattr(getattr(records, "problem", None), "reason", None)},
     }
 
 

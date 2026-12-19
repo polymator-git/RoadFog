@@ -12,7 +12,7 @@ from services.graph_fog_scoring import score_road_graph, score_route
 from services.route_fog import build_route_fog_forecast
 from services.routing_api import fetch_routes
 
-from services.weather_api import fetch_weather
+from services.weather_api import ForecastUnavailable, fetch_weather
 from models.fog_estimator import estimate_fog_favourability
 from pathfinding.api import router as routing_router
 from pathfinding.environment import register_open_meteo
@@ -139,6 +139,8 @@ async def get_fog_map(
                 "location": location["name"],
                 "latitude": location["latitude"],
                 "longitude": location["longitude"],
+                "retrieved_at": location["retrieved_at"],
+                "stale": location["stale"],
                 "forecast": results,
             })
 
@@ -153,6 +155,8 @@ async def get_fog_map(
             "locations": forecast,
         }
 
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
     except Exception as error:
         raise HTTPException(
             status_code=502,
@@ -185,6 +189,8 @@ async def get_fog_grid(hours: int = Query(default=6, ge=1, le=48)):
             "forecast": grid,
         }
 
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=502,
@@ -227,6 +233,8 @@ async def get_route_fog(hours: int = Query(default=24, ge=1, le=48)):
             "routes": routes,
         }
 
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
     except Exception as error:
         raise HTTPException(
             status_code=502,
@@ -256,6 +264,8 @@ async def score_road_graph_endpoint(request: RoadGraphScoreRequest):
                                       request.scoring_config)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
     except Exception as error:
         raise HTTPException(status_code=502, detail=f"Road graph scoring failed: {type(error).__name__}")
 
@@ -268,6 +278,8 @@ async def score_route_endpoint(request: RouteScoreRequest):
                                  request.scoring_config)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
     except Exception as error:
         raise HTTPException(status_code=502, detail=f"Route scoring failed: {type(error).__name__}")
 

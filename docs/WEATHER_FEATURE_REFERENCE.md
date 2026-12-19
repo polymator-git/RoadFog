@@ -16,9 +16,10 @@ their units; UTC is used for all valid and retrieval timestamps.
 | `surface_pressure_hpa` | hPa | Open-Meteo `surface_pressure` | FORECAST | Optional |
 
 Provider metadata is preserved in `source`, `data_type`, `grid_latitude`,
-`grid_longitude`, `spatial_resolution`, `valid_time` and `retrieved_at`.
-Open-Meteo returns normalized hourly output and may select different model
-grids; the grid coordinates are returned rather than being hidden.
+`grid_longitude`, `spatial_resolution`, `valid_time`, `retrieved_at`, `model_run` and
+`stale`. Places on one point of the model's grid share its values. Open-Meteo would
+adjust the temperature (not the visibility) to the height of each, which
+matters in hills only.
 
 ## Derived risk features
 

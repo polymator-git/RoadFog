@@ -31,12 +31,46 @@ Requirements for running the routing API (`backend/`) on AWS or any Linux host.
 
 ## Weather forecasts
 
-The free Open-Meteo service allows 600 places a minute, 5,000 an hour and 10,000
-a day per address. A new corridor asks for one place per 0.1° square on its
-roads: about 140 for Bikaner–Amritsar, 270 for Delhi–Ludhiana, at most about 500 for trips
-across the country, whose squares are larger (`coverage.forecast.grid_deg`).
-That is some 40–70 new corridors a day. Past the limit, routes are still
-returned, with unknown fog and no recommendation. A public service needs a paid plan.
+The free Open-Meteo service allows 600 calls a minute, 5,000 an hour, 10,000 a
+UTC day and 300,000 a month per address. It counts places, not requests: one place
+with our nine variables is one call, for one day of forecast or for fifteen. A new
+corridor needs one per 0.1° square on its roads, for example about 225 for
+Delhi–Chandigarh and 425 for Delhi–Bengaluru, whose squares are larger
+(`coverage.forecast.grid_deg`). The app never needs more than about 500 at once.
+
+Every part of the app gets its forecasts from one store on disk,
+`weather.sqlite` in `FOGROUTE_CACHE_DIR`, shared by all workers and kept across restarts:
+
+- **Grid.** Forecasts are filed by point of the weather model's own grid (ECMWF
+  IFS HRES, "O1280", about 0.07° × 0.10° in Northern India). Places on one point share it.
+- **Only what is missing.** A route search asks for the places on its corridor
+  that are not stored, in batches of 100, always eight days at once. What another
+  request is already downloading is waited for, not asked for again. Map layers
+  and single roads never cause a download.
+- **Refresh.** A stored forecast is replaced when the model has run again, every
+  six hours, and only when somebody asks for it. The app reads the model's state from
+  Open-Meteo (one call, at most every 15 minutes while a run is due), or else
+  goes by ECMWF's schedule.
+- **Budget.** Calls are booked in the same file before they are made: at most
+  8,000 a UTC day, 2,000 an hour and 550 a minute by default. Prewarming and the
+  corridor prototype stop at 70% of the day and hour. A request that does not fit is not
+  sent at all. If Open-Meteo itself refuses, nothing is sent until that limit resets.
+- **When it runs out.** Forecasts of an earlier model run serve for up to 12
+  hours, marked stale, to show but not to choose by: with any of it on the corridor, no
+  route or departure time is recommended. Other places have unknown fog, with the same result. `forecast.problem` in the answer says why and until when.
+
+`GET /api/v1/routing/status` shows the state of the budget in `weather_calls`. All workers on one
+host must use the same `FOGROUTE_CACHE_DIR`, on a local disk. Several hosts
+behind one address need a budget each that together stays within the limits.
+Deleting the file also deletes the record of what was spent today.
+
+The default budget is enough for some 60 different journeys across India a day, or
+many more on shared corridors. Simulated with `python -m benchmarks.nationwide_quota`, spread over ten
+hours: 10 journeys take about 1,600 calls, 50 about 7,100 and 100 about 12,500, so of a
+hundred, 69 got a whole forecast and the others part of one, without a recommendation.
+
+`python -m benchmarks.weather_quota` counts the calls of typical use against a
+stand-in for the service, without asking the real one anything.
 
 ## Configuration
 
@@ -54,6 +88,8 @@ Environment variables, which may also be set in `backend/.env` (see
 | `FOGROUTE_FOG_INDEX` | `visibility` | Exposure index of `open_meteo`: `visibility` or `combined` |
 | `FOGROUTE_VISIBILITY_SPEEDS` | 1 | Set 0 to keep free-flow speeds in fog |
 | `FOGROUTE_FORECAST_CELL_DEG` | 0.1 | Forecast grid; smaller cells use more of the Open-Meteo quota |
+| `FOGROUTE_WEATHER_CALLS_PER_DAY`, `_HOUR`, `_MINUTE` | 8000, 2000, 550 | Open-Meteo calls the app allows itself. Keep them below the service's limits |
+| `FOGROUTE_WEATHER_DB` | `weather.sqlite` in `FOGROUTE_CACHE_DIR` | Stored forecasts and the record of calls |
 | `FOGROUTE_METAR_CSV` | `backend/data/raw/iem_metar/METAR_2025_2026.csv` | Observations for the station model; without them it answers 503 |
 | `FOGROUTE_INSAT_*` | unset | Optional satellite product; see `satellite_from_env` in `pathfinding/environment.py` |
 | `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE` | 0 | Set 1 to allow mock fog data in demos and tests; refused otherwise (422) |
@@ -88,8 +124,8 @@ bigger, and beyond 400 km only primary roads and bigger, so Delhi–Bengaluru
 ## Prewarming
 
 The first request on a corridor loads its roads and forecast (2–3 s more than a repeat). After start-up, call `POST /api/v1/routing/prewarm`
-for each demo origin–destination pair, on every worker, since caches are per
-process. Nearby endpoints share a cached graph: corridors are anchored to a
+for each demo origin–destination pair, on every worker, since road caches are per
+process (forecasts are shared). Nearby endpoints share a cached graph: corridors are anchored to a
 0.01° grid.
 
 ## Timeouts and concurrency
@@ -113,14 +149,9 @@ The server needs outbound HTTPS to `api.open-meteo.com`. Terms of its free
 service, checked in December 2026:
 
 - Non-commercial use only. A commercial deployment needs a paid plan.
-- Fewer than 600 calls a minute, 5,000 an hour, 10,000 a day and 300,000 a month.
+- The limits on calls under "Weather forecasts" above.
 - The data is licensed CC BY 4.0, so the app must credit Open-Meteo. The web
   client does, in its data notice.
-
-Delhi–Chandigarh needs one HTTP request for 202 places. Open-Meteo does not say
-whether each place counts as a call, so assume it does: the daily limit then
-covers about 49 such downloads. Each worker keeps its own cache for 30 minutes,
-and journeys that share cells share their forecasts.
 
 To prepare a demo, load the roads and the forecast ahead of the first request:
 

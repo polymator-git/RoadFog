@@ -11,8 +11,10 @@ run. On file systems that go through a block device of their own (NTFS over
 FUSE) that is not enough: drop everything first, which needs root, with
 ``sync; echo 3 > /proc/sys/vm/drop_caches``.
 
-Uses the real forecast, one call per place on its roads: the free service
-allows 600 a minute, so there is a pause between cases.
+The forecast comes from the stand-in of ``weather_quota``, with made-up weather, and
+nothing leaves the machine. ``--live`` asks the real service instead: hundreds of
+calls per new corridor, booked on the app's own budget, with a pause between cases
+because the free service allows 600 a minute.
 
 Stages, in seconds: ``roads`` (disk, decoding, graph), ``forecast`` (what is
 left of the download once the roads are there), ``first`` (until the fastest route
@@ -23,9 +25,13 @@ import argparse
 import os
 import resource
 import sys
+import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
+import httpx
+
+from benchmarks.weather_quota import Clock, Service
 from pathfinding import api, environment
 
 PLACES = {
@@ -60,6 +66,14 @@ def drop_cached_pages(engine) -> None:
             os.close(handle)
 
 
+def pretend() -> None:
+    """Replace the weather service, and keep the real forecast store and its record of calls out of it."""
+    os.environ["FOGROUTE_WEATHER_DB"] = os.path.join(tempfile.mkdtemp(prefix="fogroute-"), "weather.sqlite")
+    service = Service(Clock(datetime.now(timezone.utc)))
+    service.limited = False
+    httpx.AsyncClient.get = lambda client, url, **options: service.get(client, url, **options)
+
+
 def run(engine, case: str) -> tuple[str, dict]:
     began = time.perf_counter()
     answer = api.optimize(app_request(case), engine)
@@ -76,14 +90,17 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cases", nargs="*", default=REGRESSION_SET, metavar="FROM-TO")
     parser.add_argument("--cold", action="store_true")
-    parser.add_argument("--pause", type=float, default=15.0, help="seconds between cases")
+    parser.add_argument("--live", action="store_true", help="spend real Open-Meteo calls")
+    parser.add_argument("--pause", type=float, default=15.0, help="seconds between cases with --live")
     args = parser.parse_args(argv)
+    if not args.live:
+        pretend()
     environment.register_open_meteo()
     engine = api.default_engine()
     engine.registry.select(*(api.Point(lat=a, lon=b).coordinate() for a, b in
                              (PLACES[p] for p in args.cases[0].split("-"))))  # opened, as on a running server
     for number, case in enumerate(args.cases):
-        if number:
+        if number and args.live:
             time.sleep(args.pause)
         if args.cold:
             drop_cached_pages(engine)

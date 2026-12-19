@@ -16,7 +16,7 @@ from pathfinding.prediction import edge_cells
 from pathfinding.schemas import Coordinate
 from pathfinding.search.arrays import GraphArrays
 from pathfinding.store import (LEVELS, RegionalGraphProvider, block_of, cell_of, connect_readonly, corridor_cells,
-                               level_for, pack, unpack)
+                               corridor_places, level_for, pack, unpack)
 
 pytest.importorskip("osmium")
 CLASSES = ["trunk", "primary", "secondary", "tertiary", "unclassified", "residential"]
@@ -164,6 +164,17 @@ def test_a_long_corridor_thins_out_with_distance():
     assert int(cell_of(20.0, 85.0)) not in at
     assert (np.diff(cells) > 0).all()
     assert [level_for(r) for r in (0, 2, 3, 4, 5, 7)] == [3, 3, 2, 1, 0, 0]
+
+
+def test_the_forecast_guess_skips_cells_without_roads(tmp_path):
+    provider = built(tmp_path, 1)
+    a, b = Coordinate(28.02, 77.02), Coordinate(28.1, 77.1)
+    everywhere, guess = (np.column_stack(corridor_places(a, b, CorridorSpec(), p)) for p in (None, provider))
+    cells = {int(cell_of(*p)) for p in guess}
+    assert len(guess) < len(everywhere) and cells <= {int(cell_of(*p)) for p in everywhere}
+    graph = provider.corridor(a, b, CorridorSpec())
+    middles = {int(cell_of(*e.geometry[len(e.geometry) // 2])) for e in graph.edges.values()}
+    assert graph.edges and middles & cells
 
 
 def test_blocks_hold_their_own_cells_and_neighbours_are_close_in_the_file():

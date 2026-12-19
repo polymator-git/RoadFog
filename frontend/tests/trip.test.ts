@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError, errorFromBody } from '../src/api/errors'
-import { adviceText, exposureShort, forecastText, verdict, visibilityText } from '../src/lib/describe'
+import type { ForecastInfo } from '../src/api/types'
+import { adviceText, exposureShort, forecastProblemText, forecastText, reasonText, tradeOff, verdict, versus, visibilityText } from '../src/lib/describe'
 import { clockSince } from '../src/lib/time'
 import { buildJourney } from '../src/lib/journey'
 import { buildRequest, isComplete, NEW_TRIP, settleNow, toRequestWindow } from '../src/state/journeyContext'
@@ -128,5 +129,28 @@ describe('forecast details', () => {
     const info = { provider: 'open-meteo', weather_model: 'best_match', retrieved_at: '2026-12-20T05:10:00+05:30', age_s: 60, stale: false, missing_share: 0, valid_from: '', valid_to: '' }
     expect(forecastText(buildJourney({ ...recorded(), forecast: info }, null))).toBe('Open-Meteo forecast, loaded at 05:10')
     expect(forecastText(buildJourney(recorded(), null))).toBeNull()
+  })
+  it('compares and recommends nothing by an outdated forecast', () => {
+    const info = { provider: 'open-meteo', weather_model: 'best_match', retrieved_at: '2026-12-20T05:10:00+05:30', age_s: 30_000, stale: true, missing_share: 0, valid_from: '', valid_to: '' }
+    const view = buildJourney({ ...recorded(), recommended: null, forecast: info }, null)
+    expect(view.outdated).toBe(true)
+    for (const route of view.routes) {
+      expect(verdict(route, view)).toMatch(/Fog isn’t compared: the forecast is out of date\.$/)
+      expect(versus(route, view)?.fog ?? null).toBeNull()
+      expect(exposureShort(route, view)).toBe('Old forecast')
+      expect(tradeOff(route, view)?.exposure ?? null).toBeNull()
+    }
+    expect(reasonText(view, NEW_TRIP)).toContain('out of date')
+  })
+  it('says why a forecast is missing and when that ends', () => {
+    const info = { provider: 'open-meteo', weather_model: 'best_match', retrieved_at: null, age_s: null, stale: false, missing_share: 1, valid_from: '', valid_to: '' }
+    const text = (problem: ForecastInfo['problem']) =>
+      forecastProblemText(buildJourney({ ...recorded(), forecast: { ...info, problem } }, null), Date.parse('2026-12-19T16:00:00+05:30'))
+    expect(text(null)).toBeNull()
+    expect(text({ reason: 'quota_exhausted', retry_at: '2026-12-20T05:30:10+05:30' })).toBe(
+      'The weather service’s allowance is used up for now. New forecasts can load from 05:31 +1 day.',
+    )
+    expect(text({ reason: 'quota_exhausted', retry_at: null })).toBe('The weather service’s allowance is used up for now.')
+    expect(text({ reason: 'service_unavailable', retry_at: null })).toBe('The weather service isn’t answering.')
   })
 })

@@ -179,6 +179,8 @@ async def build_route_fog_forecast(hours=24):
             "geometry": route["geometry"],
             "sampled_points": len(route["sampled_points"]),
             "sampled_coordinates": route.get("sampled_coordinates", []),
+            "forecast_retrieved_at": min((x["retrieved_at"] for x in locations), default=None),
+            "forecast_stale": any(x["stale"] for x in locations),
             "hourly_forecast": hourly_results,
         })
 

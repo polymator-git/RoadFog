@@ -140,7 +140,7 @@ class DepartureStats:
 
 @dataclass(frozen=True)
 class DepartureResult:
-    status: str                              # ok | no_route | no_forecast | no_feasible_departure | *_snap_failed
+    status: str  # ok | no_route | no_forecast | outdated_forecast | no_feasible_departure | *_snap_failed
     best: DepartureOption | None
     leave_now: DepartureOption | None        # the best known route at the earliest departure
     options: tuple[DepartureOption, ...]     # every departure examined, in time order

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ApiErrorKind } from '../api/errors'
-import { tripTitle } from '../lib/describe'
+import { forecastProblemText, tripTitle } from '../lib/describe'
 import { clockOf } from '../lib/time'
 import { TIME_BUDGET_S, useJourney } from '../state/journeyContext'
 import { Icon } from './Icon'
@@ -88,11 +88,12 @@ export function DataNotice() {
   const { view, selected } = useJourney()
   if (!view) return null
   const gap = selected?.forecast
+  const why = gap === 'none' || gap === 'partial' || view.forecast?.stale ? forecastProblemText(view) : null
   return (
     <div className="data-notice">
       {view.forecast?.stale && (
         <p className="data-gap">
-          <Icon name="alert" /> The latest forecast couldn’t be loaded. This uses an older one{view.forecast.retrieved_at && `, from ${clockOf(view.forecast.retrieved_at)}`}.
+          <Icon name="alert" /> The latest forecast couldn’t be loaded. The fog shown is from an older one{view.forecast.retrieved_at && `, loaded at ${clockOf(view.forecast.retrieved_at)}`}, so no route is recommended.
         </p>
       )}
       {gap === 'none' && (
@@ -105,6 +106,7 @@ export function DataNotice() {
           <Icon name="alert" /> The forecast covers only part of this trip. Striped sections are unknown, not clear.
         </p>
       )}
+      {why && <p>{why}</p>}
       <details>
         <summary>
           <span>

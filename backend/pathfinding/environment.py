@@ -40,7 +40,7 @@ from typing import Callable, NamedTuple, Sequence
 import httpx
 
 from services.graph_fog_scoring import score_weather_record, visibility_risk_index
-from services.weather_api import fetch_forecast_for_coordinates
+from services.weather_api import MAX_STALE_S, Problem, fetch_forecast_for_coordinates, stored_forecast_for_coordinates
 
 from .forecast import FogPrediction, PredictionQuery
 from .prediction import PredictionExposureEvaluator
@@ -53,7 +53,6 @@ MODEL_NAME = "open_meteo"
 HOUR = 3600
 DAY = 86_400
 SLOT_S = 1800.0        # half hours, so that every slot lies within one nearest hour
-MAX_STALE_S = 6 * HOUR  # after failed downloads, how old a forecast may get before it counts as unknown
 MAX_CACHED_CELL_DAYS = 20_000
 MAX_FORECAST_CELLS = 500  # places asked about per request; Open-Meteo allows 600 a minute
 
@@ -73,10 +72,12 @@ def _satellite_dict(sample) -> dict | None:
 
 class _CellDay(NamedTuple):
     """What is known about the forecast of one cell and UTC day."""
-    expires: float                 # monotonic; ask again after this
-    downloaded: float              # monotonic, of the forecast in hand (-inf: none)
+    expires: float                 # seconds since 1970; ask again after this
+    downloaded: float              # the same, of the forecast in hand (-inf: none)
     retrieved_at: datetime | None  # the same on the wall clock
     stale: bool                    # past its time, but asking for a newer one failed
+    run: datetime | None = None    # start of the weather model's run, if known
+    problem: Problem | None = None  # why it is old or missing
 
 
 _NOTHING = _CellDay(-math.inf, -math.inf, None, False)
@@ -85,18 +86,22 @@ _NOTHING = _CellDay(-math.inf, -math.inf, None, False)
 class OpenMeteoPredictionProvider:
     """Thread-safe hourly forecast grid, downloaded by cell and UTC day.
 
-    ``cell_deg`` is the grid step; Open-Meteo's own grid over Northern India is
-    about 0.07 degrees, so finer cells only repeat values and use up the API
-    quota (each cell counts as one call). A query gets the forecast hour
-    nearest to it, unchanged: nothing is interpolated, and ``valid_time`` is
+    ``cell_deg`` is the grid step; the weather model's own grid over Northern India
+    is about 0.07 by 0.10 degrees, so finer cells mostly repeat values, and coarser
+    ones would miss some (each grid point counts as one call). A query gets the
+    forecast hour nearest to it, unchanged: nothing is interpolated, and ``valid_time`` is
     the hour it came from. Missing data gives status ``unavailable``.
 
-    Forecasts are reused for ``ttl_s``. The weather models behind Open-Meteo
-    run every 1 to 6 hours, and responses do not say which run they come
-    from, so half an hour bounds how long a superseded one is used. A failed
-    download is remembered for ``retry_s`` so that queued requests do not each
-    wait for a dead service; meanwhile a forecast up to ``MAX_STALE_S`` old
-    still serves, and ``freshness`` reports it as stale.
+    This is the fast layer in memory. Under it the weather client keeps every
+    download on disk, for all processes, until the weather model has run again
+    (``services.weather_api``). ``ttl_s`` is how long this layer goes without
+    asking the client, which mostly costs nothing. A failure is remembered for
+    ``retry_s`` so that queued requests do not each wait for a dead service;
+    meanwhile a forecast up to ``MAX_STALE_S`` old still serves. ``freshness``
+    reports it as stale, and ``problem`` says why it is old or missing.
+
+    ``stored_only``: never download; a cell gets the stored forecast nearest to its
+    middle within the cell, or nothing.
 
     Requests that need the same cells share one download; others do not wait
     for it. A download stops when its request is cancelled or out of time.
@@ -111,14 +116,15 @@ class OpenMeteoPredictionProvider:
     interruptible = True  # ``prefetch`` takes ``stop`` and ``timeout_s``
 
     def __init__(self, *, cell_deg: float = 0.1, horizon_days: int = 7, satellite_provider=None,
-                 satellite_max_age_s: float = HOUR, ttl_s: float = 1800.0, retry_s: float = 60.0,
-                 timeout_s: float = 15.0, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 satellite_max_age_s: float = HOUR, ttl_s: float = 900.0, retry_s: float = 60.0,
+                 timeout_s: float = 15.0, stored_only: bool = False,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         if cell_deg <= 0 or timeout_s <= 0 or not 1 <= horizon_days <= 16:
             raise ValueError("need a positive cell_deg and timeout_s, and horizon_days in 1..16")
         self.cell_deg, self.horizon_days = cell_deg, horizon_days
         self.satellite_provider, self.satellite_max_age_s = satellite_provider, satellite_max_age_s
         self.ttl_s, self.retry_s, self.timeout_s = ttl_s, retry_s, timeout_s
-        self._now = now
+        self.stored_only, self._now = stored_only, now
         self._hours: dict[tuple[int, int, int], FogPrediction] = {}  # (i, j, hour since 1970)
         self._days: dict[tuple[int, int, int], _CellDay] = {}  # (i, j, day since 1970)
         self._lock = threading.Lock()        # guards the dicts, sets and stats; held briefly
@@ -143,7 +149,7 @@ class OpenMeteoPredictionProvider:
         return math.floor((when.timestamp() + HOUR / 2) / HOUR)
 
     def _missing(self, cells, days) -> set[tuple[int, int, int]]:
-        now = time.monotonic()
+        now = time.time()  # not monotonic: that clock stands still while a laptop sleeps
         return {(i, j, d) for i, j in cells for d in days if self._days.get((i, j, d), _NOTHING).expires <= now}
 
     def _ensure(self, cells, first_hour: int, last_hour: int, stop: Callable[[], bool] = lambda: False,
@@ -186,7 +192,9 @@ class OpenMeteoPredictionProvider:
         limit = min(self.timeout_s, max(timeout_s, 0.0))
 
         async def fetch():
-            task = asyncio.ensure_future(fetch_forecast_for_coordinates(points, start, end))
+            task = asyncio.ensure_future(
+                stored_forecast_for_coordinates(points, start, end, self.cell_deg / 2) if self.stored_only
+                else fetch_forecast_for_coordinates(points, start, end))
             ends = time.monotonic() + limit
             while not task.done():
                 await asyncio.wait({task}, timeout=min(0.1, max(0.0, ends - time.monotonic())))
@@ -198,19 +206,33 @@ class OpenMeteoPredictionProvider:
                     raise TimeoutError(f"no answer within {limit:.0f} s")
             return task.result()
 
+        problem = None
         try:
             records, ok = asyncio.run(fetch()), True
+            problem = getattr(records, "problem", None)
         except (httpx.HTTPError, OSError, TimeoutError, ValueError) as error:
             # An outage means unknown fog, never a crash or clear roads.
             log.warning("Open-Meteo forecast unavailable: %s: %s", type(error).__name__, error)
             records, ok = [], False
+            problem = getattr(error, "problem", None) or Problem("service_unavailable", None)
         if records is None:
             return  # cancelled: says nothing about the service
-        hours = {}
+        now, hours, got = time.time(), {}, {}
         for record in records:
             prediction = self._prediction(record)
-            hours[(*self._cell(record["latitude"], record["longitude"]),
-                   self._hour(prediction.valid_time))] = prediction
+            cell, hour = self._cell(record["latitude"], record["longitude"]), self._hour(prediction.valid_time)
+            hours[(*cell, hour)] = prediction
+            key = (*cell, hour * HOUR // DAY)
+            # All hours of a cell come from one download. The spare hour before and
+            # after the period says nothing about the rest of those days.
+            if key not in got and days[0] <= key[2] <= days[-1]:
+                stale, retrieved = bool(record.get("stale")), self._now()
+                if record.get("retrieved_at"):
+                    retrieved = _parse_utc(record["retrieved_at"])
+                age_s = max(0.0, (self._now() - retrieved).total_seconds())
+                got[key] = _CellDay(now + (self.retry_s if stale else self.ttl_s), now - age_s, retrieved, stale,
+                                    _parse_utc(record["model_run"]) if record.get("model_run") else None,
+                                    problem if stale else None)
         with self._lock:
             self.stats["fetch_calls"] += 1
             self.stats["requested_points"] += len(points)
@@ -219,23 +241,23 @@ class OpenMeteoPredictionProvider:
             if len(self._days) + len(cells) * len(days) > MAX_CACHED_CELL_DAYS:
                 self._days.clear()
                 self._hours.clear()
-            now = time.monotonic()
-            if ok:
-                # The weather client may have answered from its own short cache.
-                retrieved = min((_parse_utc(r["retrieved_at"]) for r in records if r.get("retrieved_at")),
-                                default=self._now())
-                self._days.update({(i, j, d): _CellDay(now + self.ttl_s, now, retrieved, False)
-                                   for i, j in cells for d in range(days[0], days[-1] + 1)})
-                self._hours.update(hours)
-            else:  # keep using a recent forecast, marked stale; forget an old one
-                for i, j, d in missing:
+            for i, j, d in {(i, j, d) for i, j in cells for d in range(days[0], days[-1] + 1)} - got.keys():
+                if problem is None:  # asked and answered: there is no forecast
+                    self._forget(i, j, d)
+                    self._days[i, j, d] = _NOTHING._replace(expires=now + self.ttl_s)
+                elif (i, j, d) in missing:  # keep using a recent forecast, marked stale; forget an old one
                     last = self._days.get((i, j, d), _NOTHING)
                     if now - last.downloaded > MAX_STALE_S:
+                        self._forget(i, j, d)
                         last = _NOTHING
-                        for hour in range(d * 24, (d + 1) * 24):
-                            self._hours.pop((i, j, hour), None)
-                    self._days[(i, j, d)] = last._replace(expires=now + self.retry_s,
-                                                          stale=last.retrieved_at is not None)
+                    self._days[i, j, d] = last._replace(expires=now + self.retry_s, problem=problem,
+                                                        stale=last.retrieved_at is not None)
+            self._days.update(got)
+            self._hours.update(hours)
+
+    def _forget(self, i: int, j: int, day: int) -> None:
+        for hour in range(day * 24, (day + 1) * 24):
+            self._hours.pop((i, j, hour), None)
 
     def freshness(self, points, start: datetime, end: datetime) -> dict:
         """How old the forecast for these places and times is: the oldest part counts."""
@@ -244,10 +266,13 @@ class OpenMeteoPredictionProvider:
         with self._lock:
             parts = [self._days.get((i, j, d), _NOTHING) for i, j in cells for d in days]
         retrieved = min((p.retrieved_at for p in parts if p.retrieved_at is not None), default=None)
+        problems = [p.problem for p in parts if p.problem is not None]
         return {"provider": self.source, "weather_model": self.model, "retrieved_at": retrieved,
+                "model_run": min((p.run for p in parts if p.run is not None), default=None),
                 "age_s": None if retrieved is None else max(0.0, (self._now() - retrieved).total_seconds()),
                 "stale": any(p.stale for p in parts),
-                "missing_share": sum(p.retrieved_at is None for p in parts) / len(parts) if parts else 0.0}
+                "missing_share": sum(p.retrieved_at is None for p in parts) / len(parts) if parts else 0.0,
+                "problem": max(problems, key=lambda p: p.retry_at or 0.0, default=None)}
 
     def _prediction(self, record: dict) -> FogPrediction:
         valid = _parse_utc(record["valid_time"])
@@ -368,7 +393,9 @@ def register_open_meteo() -> OpenMeteoPredictionProvider:
         satellite_provider=satellite)
     exposure_of = EXPOSURE_FORMULAS[formula][0]
     forecast_field.configure(forecast_field.FieldSource(
-        lambda step: OpenMeteoPredictionProvider(cell_deg=step, satellite_provider=satellite),
+        # Reads the store again nearly every time: a search may just have added to it.
+        lambda step: OpenMeteoPredictionProvider(cell_deg=step, satellite_provider=satellite, ttl_s=1.0,
+                                                 retry_s=1.0, stored_only=True),
         lambda prediction: None if (rate := exposure_of(prediction, 1.0)) is None else 100.0 * rate))
     slow_down = os.environ.get("FOGROUTE_VISIBILITY_SPEEDS", "").strip().lower() not in ("0", "false", "no", "off")
     speeds = VisibilitySpeedModel()

@@ -2,16 +2,16 @@
 
 ``GET /api/v1/forecast/field`` answers with one grid per forecast hour: total
 cloud cover, visibility and the fog index the routes are scored with, so that
-the map and the routes classify fog alike. Values are those of the provider at
-the middle of each grid square at its own valid time; nothing is interpolated
-or invented here, and a square without a forecast is ``null``.
+the map and the routes classify fog alike. Values are those of one place in each
+grid square at its own valid time; nothing is interpolated or invented here, and
+a square without a forecast is ``null``.
 
-The grid is coarser than the one routes use. Every square asked for counts
-against the weather service's quota, and an area has far more of them than a
-road. The step grows with the area (``STEPS``) so that one request never needs
-more than ``MAX_CELLS``. Squares lie on fixed multiples of the step: people
-looking at overlapping areas share downloads, through one long-lived provider
-per step.
+The map never downloads anything. Every place asked for counts against the
+weather service's quota, and an area has far more of them than a road. A square
+shows the forecast already stored for a place within it, the closest to its middle;
+route searches bring those in, so the layers follow the searched corridors.
+The grid is coarser than the one routes use, and its step grows with the area
+(``STEPS``) so that one answer never has more than ``MAX_CELLS`` squares.
 """
 
 import math
@@ -105,6 +105,7 @@ def field(source: FieldSource, bounds: tuple[float, float, float, float], start:
         "provider": provider.source, "weather_model": provider.model,
         "retrieved_at": fresh["retrieved_at"].isoformat() if fresh and fresh["retrieved_at"] else None,
         "age_s": None if not fresh or fresh["age_s"] is None else round(fresh["age_s"]),
+        "model_run": fresh["model_run"].isoformat() if fresh and fresh.get("model_run") else None,
         "stale": bool(fresh and fresh["stale"]),
         "valid_from": covered[0].isoformat(), "valid_to": covered[1].isoformat(),
         "fog_coverage": round(share, 3),

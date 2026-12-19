@@ -67,6 +67,8 @@ export interface JourneyView {
   advice: DepartureAdvice | null
   /** A range of departures was asked for, but no forecast tells them apart. */
   departuresUnknown: boolean
+  /** The forecast has been superseded: shown as old, never compared or recommended by. */
+  outdated: boolean
   synthetic: boolean
   /** False when the fog model's units have no fixed scale, so levels are relative to this trip. */
   absoluteLevels: boolean
@@ -277,7 +279,8 @@ export function buildJourney(response: OptimizeResponse, analysis: OptimizeRespo
     leaveNow: now ? { ...buildRoute(now, 'Earliest departure', scale), name: 'leaving at the earliest time' } : null,
     recommendedId: response.recommended,
     advice,
-    departuresUnknown: d?.status === 'no_forecast',
+    departuresUnknown: d?.status === 'no_forecast' || d?.status === 'outdated_forecast',
+    outdated: response.forecast?.stale ?? false,
     synthetic: response.synthetic_exposure,
     absoluteLevels: absolute,
     levelScale: scale,

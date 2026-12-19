@@ -69,9 +69,8 @@ service. Its forecast visibility is labeled FORECAST and never presented as a
 physical road observation. The existing METAR and training datasets remain
 separate under `backend/data/`.
 
-The live graph path batches the 0.05-degree forecast grid, caches hourly
-records and derives `forecast_days` from the requested routing horizon. This
-removes an unnecessary fixed 16-day payload. A long Northern Zone
+The live graph path batches the forecast grid and shares one store of hourly
+forecasts with the routes (see `routing-deployment.md`). A long Northern Zone
 time-dependent search can nevertheless exceed the request budget because FIFO
 edge envelopes are evaluated lazily during A*; that latency is measured and
 remains an operational limitation. Synthetic weather is not substituted.

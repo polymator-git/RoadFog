@@ -10,8 +10,9 @@ import './results.css'
 // The pieces the results are built from.
 
 /** Exposure as a bar on a scale shared by every route shown. */
-function ExposureBar({ route, peak }: { route: RouteView; peak: number }) {
-  const { value } = route.api.exposure
+function ExposureBar({ route, peak, outdated }: { route: RouteView; peak: number; outdated: boolean }) {
+  // An outdated forecast is no measure to compare routes by.
+  const value = outdated ? null : route.api.exposure.value
   return (
     <span className="exposure-bar" data-unknown={value === null} aria-hidden="true">
       <i style={{ width: value === null ? '100%' : `${Math.max(value > 0 ? 2 : 0, (value / peak) * 100)}%` }} />
@@ -43,7 +44,7 @@ export function RouteList() {
               <small>{other ? `${other.time}, arrive ${clockSince(route.api.departure, route.api.arrival)}` : `Arrive ${clockSince(route.api.departure, route.api.arrival)}`}</small>
             </span>
             <span className="route-fog">
-              <ExposureBar route={route} peak={peak} />
+              <ExposureBar route={route} peak={peak} outdated={view.outdated} />
               <small>{other?.fog ?? exposureShort(route, view)}</small>
             </span>
           </label>
@@ -79,7 +80,9 @@ export function DepartureSection() {
       <section className="block">
         <h2>When to leave</h2>
         <p className="quiet">
-          {view.departuresUnknown
+          {view.departuresUnknown && view.outdated
+            ? 'Departure times aren’t compared: the forecast is out of date. The routes leave at the earliest one.'
+            : view.departuresUnknown
             ? 'Departure times can’t be compared: there is no forecast for this trip at the times you gave. The routes leave at the earliest one.'
             : 'This trip has one departure time. Give a range of times to see whether waiting lowers the predicted fog.'}
         </p>

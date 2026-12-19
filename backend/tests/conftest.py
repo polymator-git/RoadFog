@@ -1,5 +1,6 @@
 import os
 
+import httpx
 import pytest
 
 # Most tests drive the engine with made-up fog, which a server refuses unless
@@ -7,9 +8,29 @@ import pytest
 os.environ["FOGROUTE_DEFAULT_EXPOSURE_MODEL"] = "synthetic"
 os.environ["FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE"] = "1"
 
+from services import weather_api, weather_store
 from pathfinding.geo import haversine_m
 from pathfinding.graph import RoadGraph
 from pathfinding.schemas import Coordinate, EdgeId, RoadEdge, RoadNode
+
+
+@pytest.fixture(autouse=True)
+def weather_offline(tmp_path_factory, monkeypatch):
+    """No test may reach the weather service, nor the real forecast store and its record of calls."""
+    send = httpx.AsyncHTTPTransport.handle_async_request
+
+    async def guarded(self, request):
+        if "open-meteo" in request.url.host:
+            raise AssertionError(f"a test tried to reach {request.url.host}")
+        return await send(self, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", guarded)
+    monkeypatch.setenv("FOGROUTE_WEATHER_DB", str(tmp_path_factory.mktemp("weather") / "weather.sqlite"))
+    monkeypatch.setattr(weather_api, "CHECK_RUNS", False)
+    weather_store.reset()
+    yield
+    weather_store.reset()
+
 
 # A small synthetic town. Spacing is roughly 1 km.
 #

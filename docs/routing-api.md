@@ -16,7 +16,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
 | `GET /api/v1/forecast/field` | Hourly cloud cover and fog for a map area (see below) |
 | `POST /api/v1/routing/prewarm` | Load and cache the road graph for `{origin, destination}` ahead of requests |
 | `POST /api/v1/navigation/start`, `POST …/{session_id}/location`, `GET`/`DELETE …/{session_id}` | Follow a trip and replan from reported positions (see `PATHFINDING_INTEGRATION.md`) |
-| `GET /api/v1/routing/status` | Regions, storage health, exposure models, plan slots, cache counters (no filesystem paths) |
+| `GET /api/v1/routing/status` | Regions, storage health, exposure models, plan slots, cache counters, weather calls used and allowed (`weather_calls`; no filesystem paths) |
 
 ## Conventions
 
@@ -160,14 +160,14 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 |---|---|
 | `status` | `ok`, or a reason such as `no_road_connection` (the places are on separate road networks, such as an island and the mainland), `origin_snap_failed` or `destination_snap_failed` (no road for this vehicle within 250 m; if the roads there join nothing, the nearest one within 1 km that does is used, and `warnings` say so), `no_route`, or `timeout` (time budget spent before any route was found); then `routes` is empty and `warnings` explain |
 | `synthetic_exposure` | `true` when exposure comes from mock data, not a forecast |
-| `recommended` | Id of the route with the lowest objective among rankable routes; `null` when none is rankable (for example, unknown exposure) |
+| `recommended` | Id of the route with the lowest objective among rankable routes; `null` when none is rankable (for example, unknown exposure, or a `stale` forecast) |
 | `routes[].roles` | `fastest`, `lowest_exposure`, `balanced`, `shortest`, `alternative`, `pareto`; one route can hold several. `leave_now` is the same trip without waiting, for comparison, and is never recommended |
 | `routes[].vs_fastest` | On every route but the fastest: `extra_drive_s`, `extra_m`, `arrival_change_s`, `exposure_change`, `exposure_change_ratio` |
 | `routes[].vs_recommended` | On every route but the recommended one: `extra_drive_s`, `extra_m`, `exposure_change`, `exposure_change_ratio`, `shared_road_ratio` (share of the shorter route's length on the same roads) |
 | `choices` | How many routes on different roads were `wanted` and `found` (the recommended one included). With fewer, `reason` is `detour_limit` (then `next_extra_s` is the extra driving the next different road takes), `similar_only`, `no_other_road` or `time`, and `message` says it as a sentence |
 | `coverage` | `roads` (`status`: `connected` or the reason there is no route; `region`, `osm_timestamp`) and `forecast` (`status`: `full`, `partial`, `none`, `not_loaded` or `synthetic`, for the recommended or else the first route; `unknown_m`, `grid_deg`, `valid_to`). One says nothing about the other |
 | `recommendation` | `route` (as `recommended`), `reasons` and `cautions` as sentences, `versus_fastest` (extra time and distance, exposure avoided; `null` when the fastest route is recommended), `departure` (whether leaving later is better, and by how much), `search` (`exact`, `proven_gap`, `time_buckets_s`, `departures_complete`) and `unknown_m`, the length without a forecast |
-| `forecast` | `null` for synthetic exposure. Otherwise `provider`, `weather_model`, `retrieved_at`, `age_s`, `stale` (a newer forecast could not be loaded), `missing_share`, `valid_from` and `valid_to`. The provider does not report its model run time |
+| `forecast` | `null` for synthetic exposure. Otherwise `provider`, `weather_model`, `retrieved_at`, `age_s`, `model_run` (start of the weather model run, the oldest part counts), `stale` (a newer forecast could not be loaded), `missing_share`, `problem` (`null`, or `reason`: `quota_exhausted`, `service_unavailable` or `cache_unavailable`, and `retry_at`), `valid_from` and `valid_to` |
 | `routes[].fog_stretches` | The route as consecutive stretches of one `level` (`none`, `light`, `moderate`, `dense`, `unknown`): `start` and `end` coordinates, `start_m`, `end_m`, `entry`, `exit`, `duration_s`, `exposure`, `minimum_visibility_m`, `source`, `data_status` (`current`, `stale`, `unavailable`, `synthetic`) and `geometry_start`. `none` means no fog is predicted, not that the road is safe. `confidence` appears only if the model supplies one |
 | `routes[].exposure.status` | `ok`, `unavailable` or `outside_horizon`; `value` is `null` unless `ok` |
 | `routes[].fog_summary` | Only with point forecasts (`open_meteo`): `minimum_visibility_m`, `high_or_severe_segments`, `unknown_segments`, `overall_severity`. Segments then also carry `predicted_visibility_m`, `effective_speed_kmh`, `fog_score`, `severity`, `data_source` and `data_valid_time` |
@@ -184,18 +184,22 @@ recommended route; `vs_recommended` says by how much.
 
 When no route within the limits has a forecast, departure times cannot be
 compared: `departure_optimisation.status` is `no_forecast`, and the routes leave
-at the requested time with unknown exposure and no recommendation.
+at the requested time with unknown exposure and no recommendation. With a forecast that
+is out of date (`forecast.stale`) the status is `outdated_forecast`: the old fog is still
+shown, but neither a route nor a departure time is chosen by it.
 
 ## Forecast field
 
 `GET /api/v1/forecast/field?south=&west=&north=&east=&start=&end=` returns hourly
 frames on a regular grid, for drawing clouds and fog on a map. At most 48 hours
 and 400 grid cells; the step (`grid.step_deg`: 0.25, 0.5, 1 or 2) grows with the area.
+It shows forecasts that route searches have already loaded, for one place in each cell, and never
+downloads any, so coverage follows the searched corridors and `partial` is the usual status.
 
 | Field | Meaning |
 |---|---|
 | `status` | `ok`, `partial` (some cells or hours have no forecast) or `unavailable` |
-| `provider`, `retrieved_at`, `stale` | Source, and whether a newer forecast could not be loaded |
+| `provider`, `retrieved_at`, `model_run`, `stale` | Source, age, and whether a newer forecast could not be loaded |
 | `valid_from`, `valid_to` | Period the frames cover |
 | `fog_coverage` | Share of cells and hours with a fog value |
 | `classes` | The fog classes of `fog_stretches`: `level`, and `from_index`, the lowest `fog_index` in it |

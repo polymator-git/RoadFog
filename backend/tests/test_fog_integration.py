@@ -9,6 +9,7 @@ import random
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import httpx
 import numpy as np
@@ -497,30 +498,28 @@ class Client:
 
 
 def fetch(monkeypatch, points, start, end, client):
-    weather_api._FORECAST_CACHE.clear()
     monkeypatch.setattr(weather_api.httpx, "AsyncClient", lambda **options: client)
-    try:
-        return asyncio.run(weather_api.fetch_forecast_for_coordinates(points, start, end))
-    finally:
-        weather_api._FORECAST_CACHE.clear()
+    return asyncio.run(weather_api.fetch_forecast_for_coordinates(points, start, end))
 
 
 def test_weather_client_splits_dedupes_and_asks_for_the_days_needed(monkeypatch):
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    points = [{"lat": 20 + i / 100, "lon": 77.0} for i in range(530)]
+    points = [{"lat": 10 + i / 10, "lon": 75.0 + j} for i in range(106) for j in range(5)]
     c = Client()
-    start = today + timedelta(days=4)  # the old day count, from the interval's length, stopped before this
+    start = today + timedelta(days=4)
     records = fetch(monkeypatch, points + points[:50], start, start + timedelta(hours=3), c)
     assert [len(r["latitude"].split(",")) for r in c.requests] == [100, 100, 100, 100, 100, 30]
-    assert c.requests[0]["end_date"] == start.date().isoformat()
+    assert c.requests[0]["start_date"] == today.date().isoformat() and c.requests[0]["end_date"] >= start.date().isoformat()
     assert all(r["visibility_m"] == pytest.approx(r["latitude"]) for r in records)  # answers stay with their points
     assert fetch(monkeypatch, points[:1], today + timedelta(days=40), today + timedelta(days=41), Client()) == []
 
 
 def test_weather_client_does_not_hammer_a_refused_request(monkeypatch):
     c = Client(status=429)
-    with pytest.raises(httpx.HTTPStatusError):
-        fetch(monkeypatch, [{"lat": 28, "lon": 77}], NOW, NOW, c)
+    for _ in range(2):  # remembered, too
+        with pytest.raises(weather_api.ForecastUnavailable) as no:
+            fetch(monkeypatch, [{"lat": 28, "lon": 77}], NOW, NOW, c)
+        assert no.value.problem.reason == "quota_exhausted"
     assert len(c.requests) == 1
 
 
@@ -824,6 +823,39 @@ def test_a_stale_forecast_is_said_to_be_stale_everywhere(open_meteo):
     assert {x["data_status"] for route in r["routes"] for x in route["fog_stretches"]} == {"stale"}
 
 
+def test_nothing_is_recommended_by_an_outdated_forecast(open_meteo):
+    """Fog that clears later: good advice from a current forecast, a guess from an old one."""
+    registered = environment.register_open_meteo()
+    registered._now, registered.ttl_s, registered.retry_s = (lambda: NOW), 0.0, 60.0
+    open_meteo.visibility = lambda lat, lon, when: 150.0 if when < DEPART + timedelta(minutes=45) else 20_000.0
+    b = request_body(latest_departure=(DEPART + timedelta(hours=2)).isoformat())
+    b["preferences"] = {"exposure_weight": 5.0, "wait_weight": 0.01}
+    ask_api = lambda: http().post("/api/v1/optimize-route", json=b).json()
+    current = ask_api()
+    assert current["recommended"] and current["recommendation"]["departure"]["later_is_better"]
+    open_meteo.down = True
+    old = ask_api()
+    assert old["forecast"]["stale"] and old["routes"] and old["recommended"] is None
+    assert old["departure_optimisation"]["status"] == "outdated_forecast"
+    assert old["departure_optimisation"]["best"] is None and old["departure_optimisation"]["options"] == []
+    assert {datetime.fromisoformat(r["departure"]) for r in old["routes"]} == {DEPART}  # as asked, not later
+    assert not any(r["objective"]["rankable"] or "vs_recommended" in r for r in old["routes"])
+    why = old["recommendation"]
+    assert why["route"] is None and "out of date" in why["reasons"][0] and "departure" not in why
+    open_meteo.down, registered.retry_s = False, 0.0
+    registered._days.clear()
+    assert ask_api()["recommended"]
+
+
+def test_a_sleeping_computer_does_not_keep_its_forecast_fresh(forecast, monkeypatch):
+    p = provider()
+    ask(p, NOW)
+    asleep = 13 * 3600  # the monotonic clock does not count this, the wall clock does
+    monkeypatch.setattr(environment, "time", SimpleNamespace(time=lambda: time.time() + asleep, monotonic=time.monotonic))
+    forecast.down = True
+    assert ask(p, NOW).status == "unavailable" and len(forecast.calls) == 2
+
+
 def test_synthetic_fog_is_marked_in_every_stretch():
     r = plan_json(exposure={"model": "synthetic", "patches": body()["exposure"]["patches"]})
     assert r["synthetic_exposure"] and r["forecast"] is None
@@ -850,3 +882,24 @@ def test_prewarming_loads_the_forecast_a_request_will_need(open_meteo, monkeypat
     assert c.post("/api/v1/optimize-route", json=b).json()["recommended"] and asked_once(open_meteo)
     bad = {**trip, "latest_departure": b["departure_time"]}
     assert c.post("/api/v1/routing/prewarm", json=bad).status_code == 422
+
+
+def test_an_exhausted_allowance_is_said_with_its_end(open_meteo, monkeypatch):
+    until = datetime(2026, 12, 20, 0, 1, tzinfo=timezone.utc)
+
+    async def refuse(points, start, end):
+        raise weather_api.ForecastUnavailable(weather_api.Problem("quota_exhausted", until.timestamp()))
+
+    monkeypatch.setattr(environment, "fetch_forecast_for_coordinates", refuse)
+    r = plan_json()
+    assert r["routes"] and r["recommended"] is None and r["coverage"]["forecast"]["status"] == "none"
+    problem = r["forecast"]["problem"]
+    assert problem["reason"] == "quota_exhausted" and datetime.fromisoformat(problem["retry_at"]) == until
+    assert api.QUOTA_WARNING in r["warnings"] and r["forecast"]["model_run"] is None
+
+
+def test_status_tells_what_is_left_of_the_allowance(open_meteo, monkeypatch):
+    assert http().get("/api/v1/routing/status").json()["weather_calls"] is None  # synthetic by default here
+    monkeypatch.setenv("FOGROUTE_DEFAULT_EXPOSURE_MODEL", "open_meteo")
+    left = http().get("/api/v1/routing/status").json()["weather_calls"]
+    assert left["used_today"] == 0 and left["budget_today"] == 8000 and left["resets_at"].endswith("00:00:00+00:00")

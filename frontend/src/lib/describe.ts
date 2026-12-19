@@ -1,6 +1,6 @@
 import { hasSize, PRIORITIES, VEHICLES, type TripForm } from '../state/journeyContext'
 import type { DepartureAdvice, JourneyView, RouteView, Stretch } from './journey'
-import { clockOf, distance, duration, signed } from './time'
+import { clockOf, clockSince, distance, duration, regionIso, signed } from './time'
 
 // The interface's sentences in one place, so every part says the same thing.
 // Exposure is an uncalibrated score: it is only ever compared, never turned
@@ -25,6 +25,7 @@ export function isLittle(value: number, view: JourneyView): boolean {
 
 export function exposureShort(route: RouteView, view: JourneyView): string {
   const { value } = route.api.exposure
+  if (view.outdated && value !== null) return 'Old forecast'
   if (value === null) return route.forecast === 'none' ? 'No forecast' : 'Forecast incomplete'
   if (value < 1) return 'No fog predicted'
   return isLittle(value, view) ? 'Little fog' : `Exposure ${score(value)}`
@@ -32,7 +33,7 @@ export function exposureShort(route: RouteView, view: JourneyView): string {
 
 /** "86% lower", "3 times higher", or null when either side is unknown or both are negligible. */
 export function exposureChange(value: number | null, base: number | null, view: JourneyView): { lower: boolean; text: string } | null {
-  if (value === null || base === null) return null
+  if (value === null || base === null || view.outdated) return null
   if ((isLittle(value, view) && isLittle(base, view)) || Math.abs(value - base) < 1) return null
   if (value < base) {
     const cut = Math.round((1 - value / base) * 100)
@@ -90,7 +91,7 @@ export function versus(route: RouteView, view: JourneyView): Versus | null {
   return {
     time: Math.abs(seconds) < 30 ? 'Same time' : signed(seconds, duration(seconds)),
     road: Math.abs(metres) < 500 ? 'same distance' : `${distance(Math.abs(metres))} ${metres > 0 ? 'more' : 'less'}`,
-    fog: a === null || b === null ? null : !change ? 'much the same fog' : /(lower|higher)$/.test(change.text) ? `${change.text} exposure` : change.text,
+    fog: a === null || b === null || view.outdated ? null : !change ? 'much the same fog' : /(lower|higher)$/.test(change.text) ? `${change.text} exposure` : change.text,
   }
 }
 
@@ -100,8 +101,9 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
 export function verdict(route: RouteView, view: JourneyView): string {
   const { value } = route.api.exposure
   const cost = tradeOff(route, view)
-  if (value === null) {
+  if (value === null || view.outdated) {
     const time = cost ? `${duration(cost.driveS)} longer than the fastest route.` : 'The fastest route.'
+    if (view.outdated) return `${time} Fog isn’t compared: the forecast is out of date.`
     return `${time} Fog can’t be compared: ${view.routes.every((r) => r.forecast === 'none') ? 'there is no forecast for this trip' : 'the forecast doesn’t cover the whole trip'}.`
   }
   if (cost) {
@@ -132,6 +134,7 @@ export function verdict(route: RouteView, view: JourneyView): string {
 
 /** Why the engine put this route first, in terms of what was asked for. */
 export function reasonText(view: JourneyView, trip: TripForm): string {
+  if (!view.recommendedId && view.outdated) return 'No route is recommended, because the forecast is out of date.'
   if (!view.recommendedId) return 'No route is recommended, because their fog exposure can’t be compared.'
   const asked = lowerFirst(PRIORITIES[trip.priority].label)
   return `It scores best for what you asked: ${asked}, with up to ${trip.detourMinutes} min of extra driving.`
@@ -149,6 +152,17 @@ export function forecastText(view: JourneyView): string | null {
   const { forecast } = view
   if (!forecast?.retrieved_at) return null
   return `${forecast.provider === 'open-meteo' ? 'Open-Meteo' : forecast.provider} forecast, loaded at ${clockOf(forecast.retrieved_at)}`
+}
+
+/** Why the forecast is old or missing, as a sentence; null when nothing went wrong. */
+export function forecastProblemText(view: JourneyView, now = Date.now()): string | null {
+  const problem = view.forecast?.problem
+  if (!problem) return null
+  if (problem.reason === 'cache_unavailable') return 'The server can’t read its stored forecasts.'
+  if (problem.reason === 'service_unavailable') return 'The weather service isn’t answering.'
+  // Rounded up: at the minute shown, the wait is over.
+  const retry = problem.retry_at && regionIso(Math.ceil(Date.parse(problem.retry_at) / 60_000) * 60_000)
+  return `The weather service’s allowance is used up for now${retry ? `. New forecasts can load from ${clockSince(regionIso(now), retry)}` : ''}.`
 }
 
 export function whereText(stretch: Stretch): string {

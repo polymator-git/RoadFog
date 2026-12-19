@@ -99,6 +99,10 @@ export interface ForecastInfo {
   /** An older forecast, because a newer one could not be loaded. */
   stale: boolean
   missing_share: number
+  /** Start of the weather model run the forecast comes from; the oldest one counts. */
+  model_run?: string | null
+  /** Why some of it is old or missing, and when asking again may help. */
+  problem?: { reason: 'quota_exhausted' | 'service_unavailable' | 'cache_unavailable'; retry_at: string | null } | null
   valid_from: string
   valid_to: string
 }
