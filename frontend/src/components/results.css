@@ -121,6 +121,18 @@
   display: block;
 }
 
+.reasons {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+  max-width: 62ch;
+}
+.reasons + p,
+p + .reasons {
+  margin-top: 10px;
+}
+
 .facts {
   margin: 8px 0 0;
 }

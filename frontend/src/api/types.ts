@@ -70,6 +70,36 @@ export interface ApiSegment {
   exposure: number | null
   exposure_status: ExposureStatus
   geometry_start: number
+  /** Only from models with a point forecast. */
+  predicted_visibility_m?: number | null
+}
+
+/** Why the recommended route comes first, in the server's words, and how far to trust it. */
+export interface Recommendation {
+  route: string | null
+  reasons: string[]
+  cautions: string[]
+  versus_fastest?: {
+    extra_drive_s: number
+    extra_m: number
+    exposure_avoided: number | null
+    exposure_avoided_ratio: number | null
+  } | null
+  departure?: { later_is_better: boolean; best: string; wait_s: number; exposure_avoided: number | null; arrival_change_s: number }
+  search?: { exact: boolean; proven_gap: number | null; time_buckets_s: number | null; departures_complete: boolean | null }
+  unknown_m?: number
+}
+
+export interface ForecastInfo {
+  provider: string
+  weather_model: string
+  retrieved_at: string | null
+  age_s: number | null
+  /** An older forecast, because a newer one could not be loaded. */
+  stale: boolean
+  missing_share: number
+  valid_from: string
+  valid_to: string
 }
 
 export interface ApiRoute {
@@ -122,6 +152,9 @@ export interface OptimizeResponse {
   requested_departure: string
   departure: string | null
   recommended: string | null
+  recommendation?: Recommendation | null
+  /** Null for models that are not forecasts. */
+  forecast?: ForecastInfo | null
   routes: ApiRoute[]
   departure_optimisation: {
     best: DepartureOption | null

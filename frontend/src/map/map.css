@@ -209,6 +209,8 @@
   height: 5px;
   background: var(--level, var(--fog-unknown));
 }
+.map-key li i[data-level='none'] { background: var(--route); }
+.map-key li i[data-level='unknown'] { background: repeating-linear-gradient(90deg, var(--fog-unknown) 0 3px, transparent 3px 5.5px); }
 .map-key li i[data-level='moderate'] { height: 7px; }
 .map-key li i[data-level='dense'] { height: 9px; }
 .map-key[data-compact='true'] {

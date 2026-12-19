@@ -127,14 +127,15 @@ export function MapControls({ map, onFit, moved, room }: ControlsProps) {
 export function MapKey({ view, route, compact }: { view: JourneyView; route: RouteView; compact: boolean }) {
   const { field, layers } = useJourney()
   const { time } = useForecastTime()
-  const levels = (['light', 'moderate', 'dense', 'unknown'] as const).filter((level) => route.runs.some((run) => run.level === level))
+  const levels = (['none', 'light', 'moderate', 'dense', 'unknown'] as const).filter((level) => route.runs.some((run) => run.level === level))
+  const stale = view.forecast?.stale ?? false
   const fog = field && layers.fog
-  if (!fog && levels.length === 0 && !view.synthetic) return null
+  if (!fog && !stale && !view.synthetic && levels.every((level) => level === 'none')) return null
   return (
     <div className="map-key" data-compact={compact}>
       <p>
         {fog && <i className="map-key-haze" />}
-        <b>{view.synthetic ? 'Synthetic fog' : 'Predicted fog'}</b>
+        <b>{view.synthetic ? 'Synthetic fog' : stale ? 'Old fog forecast' : 'Predicted fog'}</b>
         {fog && <span>at {clockOf(time === null ? route.api.departure : regionIso(time))}</span>}
       </p>
       {levels.length > 0 && (

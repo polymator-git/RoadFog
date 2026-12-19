@@ -166,6 +166,11 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
       id: 'level-fill', type: 'line', source: ROUTES, filter: foggy, layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: { 'line-color': ['match', ['get', 'level'], 'light', fog.light, 'moderate', fog.moderate, fog.dense], 'line-width': levelWidth(0) },
     },
+    // Covers the route's own colour, so a stretch without a forecast cannot pass for a clear one.
+    {
+      id: 'level-unknown-gap', type: 'line', source: ROUTES, filter: ['all', chosen, ['==', ['get', 'level'], 'unknown']],
+      layout: { 'line-cap': 'butt' }, paint: { 'line-color': colors.land, 'line-width': byZoom(6, 5.5, 14, 12) },
+    },
     {
       id: 'level-unknown', type: 'line', source: ROUTES, filter: ['all', chosen, ['==', ['get', 'level'], 'unknown']],
       layout: { 'line-cap': 'butt' }, paint: { 'line-color': fog.unknown, 'line-width': byZoom(6, 5.5, 14, 12), 'line-dasharray': [0.6, 0.6] },

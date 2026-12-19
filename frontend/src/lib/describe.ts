@@ -112,6 +112,20 @@ export function reasonText(view: JourneyView, trip: TripForm): string {
   return `It scores best for what you asked: ${asked}, with up to ${trip.detourMinutes} min of extra driving.`
 }
 
+/** "Visibility down to 350 m". Rounded: forecasts are not that exact. */
+export function visibilityText(metres: number | null): string | null {
+  if (metres === null) return null
+  const shown = metres >= 10_000 ? 'over 10 km' : metres >= 1000 ? `about ${(metres / 1000).toFixed(1)} km` : `about ${Math.max(50, Math.round(metres / 50) * 50)} m`
+  return `Visibility down to ${shown}`
+}
+
+/** Where the forecast comes from and how old it is; null when there is none to speak of. */
+export function forecastText(view: JourneyView): string | null {
+  const { forecast } = view
+  if (!forecast?.retrieved_at) return null
+  return `${forecast.provider === 'open-meteo' ? 'Open-Meteo' : forecast.provider} forecast, loaded at ${clockOf(forecast.retrieved_at)}`
+}
+
 export function whereText(stretch: Stretch): string {
   const near = stretch.near ? `near ${stretch.near.name}` : ''
   if (stretch.road) return near ? `${stretch.road}, ${near}` : stretch.road

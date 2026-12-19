@@ -1,4 +1,4 @@
-import type { ApiRoute, ApiSegment, DepartureOption, OptimizeResponse } from '../api/types'
+import type { ApiRoute, ApiSegment, DepartureOption, ForecastInfo, OptimizeResponse, Recommendation } from '../api/types'
 import { metresBetween, nearestPlace, PLACES, type Place } from './places'
 
 // Turns an API response into what the interface draws: named routes, each split
@@ -31,6 +31,8 @@ export interface Stretch {
   to: number
   near: Place | null
   road: string | null
+  /** Lowest forecast visibility on it, where the model gives one. */
+  visibilityM: number | null
 }
 
 export interface RouteView {
@@ -70,6 +72,8 @@ export interface JourneyView {
   levelScale: number
   notes: string[]
   disclaimer: string
+  recommendation: Recommendation | null
+  forecast: ForecastInfo | null
   scales: OptimizeResponse['scales']
 }
 
@@ -83,6 +87,8 @@ export function levelOf(segment: Pick<ApiSegment, 'exposure' | 'exposure_status'
   return intensity < 2 / 3 ? 'moderate' : 'dense'
 }
 
+const lower = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b))
+
 function toRuns(route: ApiRoute, scale: number): Stretch[] {
   const runs: Stretch[] = []
   const last = (route.geometry?.length ?? 1) - 1
@@ -90,10 +96,12 @@ function toRuns(route: ApiRoute, scale: number): Stretch[] {
   let m = 0
   for (const segment of route.segments ?? []) {
     const level = levelOf(segment, scale)
+    const seen = segment.predicted_visibility_m ?? null
     const current = runs.at(-1)
     if (current?.level === level) {
       current.endS = s + segment.duration_s
       current.endM = m + segment.length_m
+      current.visibilityM = lower(current.visibilityM, seen)
     } else {
       if (current) current.to = segment.geometry_start
       runs.push({
@@ -106,6 +114,7 @@ function toRuns(route: ApiRoute, scale: number): Stretch[] {
         to: last,
         near: null,
         road: null,
+        visibilityM: seen,
       })
     }
     s += segment.duration_s
@@ -132,12 +141,14 @@ function absorbShort(runs: Stretch[]): Stretch[] {
     into.endS = Math.max(into.endS, out[i].endS)
     into.endM = Math.max(into.endM, out[i].endM)
     into.to = Math.max(into.to, out[i].to)
+    into.visibilityM = lower(into.visibilityM, out[i].visibilityM)
     out.splice(i, 1)
     for (let j = out.length - 1; j > 0; j--) {
       if (out[j].level !== out[j - 1].level) continue
       out[j - 1].endS = out[j].endS
       out[j - 1].endM = out[j].endM
       out[j - 1].to = out[j].to
+      out[j - 1].visibilityM = lower(out[j - 1].visibilityM, out[j].visibilityM)
       out.splice(j, 1)
     }
   }
@@ -263,6 +274,8 @@ export function buildJourney(response: OptimizeResponse, analysis: OptimizeRespo
       ...response.warnings.map((w) => w.charAt(0).toUpperCase() + w.slice(1)),
     ],
     disclaimer: response.disclaimer,
+    recommendation: response.recommendation ?? null,
+    forecast: response.forecast ?? null,
     scales: response.scales,
   }
 }

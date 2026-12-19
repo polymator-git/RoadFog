@@ -7,7 +7,7 @@ import { useJourney } from '../state/journeyContext'
 import { FogStrip } from './FogStrip'
 import { Icon } from './Icon'
 import { Preferences, WhenFields } from './PlanForm'
-import { DepartureSection, FogSections, RouteDetails, RouteList } from './RouteParts'
+import { DepartureSection, FogSections, RouteDetails, RouteList, WhyThisRoute } from './RouteParts'
 import { DataNotice } from './Status'
 
 // What the sheet, or the panel on wide screens, holds at each step. Colour
@@ -83,9 +83,11 @@ export function Summary() {
     ? 'Synthetic fog, not a forecast'
     : selected.forecast === 'none'
       ? 'No fog forecast for this trip'
-      : selected.forecast === 'partial'
-        ? 'The forecast covers only part of this trip'
-        : null
+      : view.forecast?.stale
+        ? 'Old forecast: a newer one couldn’t be loaded'
+        : selected.forecast === 'partial'
+          ? 'The forecast covers only part of this trip'
+          : null
   return (
     <div className="a-summary">
       <p className="a-time">
@@ -113,6 +115,7 @@ export function Details() {
         {view.routes.length > 1 ? <h2>Compare routes</h2> : <h2>One route fits</h2>}
         <RouteList />
       </section>
+      <WhyThisRoute />
       <div id="departure" className="block">
         <DepartureSection />
       </div>

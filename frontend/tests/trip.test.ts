@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError, errorFromBody } from '../src/api/errors'
-import { adviceText, exposureShort, verdict } from '../src/lib/describe'
+import { adviceText, exposureShort, forecastText, verdict, visibilityText } from '../src/lib/describe'
 import { buildJourney } from '../src/lib/journey'
 import { buildRequest, isComplete, NEW_TRIP, settleNow, toRequestWindow } from '../src/state/journeyContext'
 import { LABEL, placeLabels } from '../src/map/labels'
@@ -87,5 +87,37 @@ describe('map labels', () => {
         const h = Math.min(boxes[i].bottom, boxes[j].bottom) - Math.max(boxes[i].top, boxes[j].top)
         expect(Math.max(0, w) * Math.max(0, h)).toBeLessThan(300)
       }
+  })
+})
+
+describe('forecast details', () => {
+  const recorded = () => structuredClone(RECORDED['0600'])
+  it('carries the lowest visibility of a stretch through merging', () => {
+    const response = recorded()
+    const route = response.routes[0]
+    route.segments!.forEach((s, i) => (s.predicted_visibility_m = 5000 - i))
+    const view = buildJourney(response, null).routes.find((r) => r.id === route.id)!
+    const lowest = 5000 - (route.segments!.length - 1)
+    expect(Math.min(...view.runs.map((x) => x.visibilityM!))).toBe(lowest)
+    expect(Math.min(...view.stretches.map((x) => x.visibilityM!))).toBe(lowest)
+  })
+  it('rounds visibility and stays silent without one', () => {
+    expect(visibilityText(null)).toBeNull()
+    expect(visibilityText(332)).toBe('Visibility down to about 350 m')
+    expect(visibilityText(4700)).toBe('Visibility down to about 4.7 km')
+    expect(visibilityText(24_140)).toBe('Visibility down to over 10 km')
+  })
+  it('keeps unknown stretches apart from clear ones', () => {
+    const response = recorded()
+    const middle = response.routes[0].segments!
+    for (const s of middle.slice(0, 5)) Object.assign(s, { exposure: null, exposure_status: 'unavailable' })
+    const view = buildJourney(response, null).routes.find((r) => r.id === response.routes[0].id)!
+    expect(view.runs[0].level).toBe('unknown')
+    expect(view.forecast).toBe('partial')
+  })
+  it('names the source of a real forecast only', () => {
+    const info = { provider: 'open-meteo', weather_model: 'best_match', retrieved_at: '2026-12-20T05:10:00+05:30', age_s: 60, stale: false, missing_share: 0, valid_from: '', valid_to: '' }
+    expect(forecastText(buildJourney({ ...recorded(), forecast: info }, null))).toBe('Open-Meteo forecast, loaded at 05:10')
+    expect(forecastText(buildJourney(recorded(), null))).toBeNull()
   })
 })

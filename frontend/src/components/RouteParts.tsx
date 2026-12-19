@@ -1,4 +1,4 @@
-import { adviceText, exposureShort, fogLengthText, peakExposure, reasonText, score, tradeOff, whereText } from '../lib/describe'
+import { adviceText, exposureShort, fogLengthText, peakExposure, forecastText, reasonText, score, tradeOff, visibilityText, whereText } from '../lib/describe'
 import { isFog, type RouteView } from '../lib/journey'
 import { clockOf, distance, duration, plusSeconds, signed } from '../lib/time'
 import { useMedia, WIDE } from '../lib/useMedia'
@@ -98,6 +98,7 @@ export function FogSections() {
             <span>
               <LevelMark level={x.level} />
               <small>{whereText(x)}</small>
+              {visibilityText(x.visibilityM) && <small>{visibilityText(x.visibilityM)}</small>}
             </span>
             <span className="sections-length">{distance(x.endM - x.startM)}</span>
           </button>
@@ -107,8 +108,35 @@ export function FogSections() {
   )
 }
 
+/** The server's reasons for its first choice; they are about that route, whichever is selected. */
+export function WhyThisRoute() {
+  const { view, trip } = useJourney()
+  if (!view) return null
+  const { recommendation } = view
+  return (
+    <section className="block">
+      <h2>{view.recommendedId ? 'Why this route?' : 'Why no recommendation?'}</h2>
+      {recommendation ? (
+        <ul className="reasons">
+          {recommendation.reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      ) : null}
+      {view.recommendedId && <p className="quiet">{reasonText(view, trip)}</p>}
+      {recommendation && recommendation.cautions.length > 0 && (
+        <ul className="reasons quiet">
+          {recommendation.cautions.map((caution) => (
+            <li key={caution}>{caution}</li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function RouteDetails() {
-  const { shown: route, view, trip, go } = useJourney()
+  const { shown: route, view, go } = useJourney()
   if (!route || !view) return null
   const rows: [string, string][] = [
     ['Leave', clockOf(route.api.departure)],
@@ -118,6 +146,7 @@ export function RouteDetails() {
     ['Road with fog predicted', fogLengthText(route)],
     ['Exposure score', score(route.api.exposure.value)],
   ]
+  const source = forecastText(view)
   return (
     <section className="block">
       <h2>Route details</h2>
@@ -129,8 +158,7 @@ export function RouteDetails() {
           </div>
         ))}
       </dl>
-      <h3>Why this recommendation</h3>
-      <p className="quiet">{reasonText(view, trip)}</p>
+      {source && <p className="quiet">{source}.</p>}
       <button type="button" className="second-button" onClick={() => go('plan')}>
         Change preferences
       </button>

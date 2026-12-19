@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ApiErrorKind } from '../api/errors'
 import { tripTitle } from '../lib/describe'
+import { clockOf } from '../lib/time'
 import { TIME_BUDGET_S, useJourney } from '../state/journeyContext'
 import { Icon } from './Icon'
 import './status.css'
@@ -88,6 +89,11 @@ export function DataNotice() {
   const gap = selected?.forecast
   return (
     <div className="data-notice">
+      {view.forecast?.stale && (
+        <p className="data-gap">
+          <Icon name="alert" /> The latest forecast couldn’t be loaded. This uses an older one{view.forecast.retrieved_at && `, from ${clockOf(view.forecast.retrieved_at)}`}.
+        </p>
+      )}
       {gap === 'none' && (
         <p className="data-gap">
           <Icon name="alert" /> There is no fog forecast for this trip, so routes are compared on time and distance only.
@@ -112,7 +118,16 @@ export function DataNotice() {
             <li key={note}>{note}</li>
           ))}
         </ul>
-        <p>Roads: OpenStreetMap contributors. Map tiles: OpenFreeMap. Place search: Photon.</p>
+        <p>
+          Roads: OpenStreetMap contributors. Map tiles: OpenFreeMap. Place search: Photon.
+          {view.forecast?.provider === 'open-meteo' && (
+            <>
+              {' '}
+              Weather data by <a href="https://open-meteo.com/">Open-Meteo.com</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>),
+              turned into a fog score by FogRoute.
+            </>
+          )}
+        </p>
       </details>
     </div>
   )

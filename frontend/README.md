@@ -4,9 +4,9 @@ React and TypeScript client for FogRoute. It plans a drive in Northern India,
 compares routes by time and predicted fog, and plays the forecast back along the
 route. It works on phones and desktops and follows the system's light or dark theme.
 
-> **The fog shown today is synthetic.** It is invented sample data, not a
-> forecast. Do not use it to decide whether a road is safe. See
-> [Synthetic fog](#synthetic-fog).
+> **Fog is a forecast, not an observation.** The score is a heuristic based on
+> Open-Meteo's forecast visibility. It is not a probability, and no route is
+> guaranteed safe.
 
 ## Setup
 
@@ -131,28 +131,33 @@ The full contract is in [routing-api.md](../docs/routing-api.md). The client is
 - When several searches run at once, the server may return fewer alternatives
   within its time limit.
 
-## Synthetic fog
+## Where the fog comes from
 
-No fog prediction model is connected yet. While the server's default exposure
-model is a synthetic one, the app sends made-up fog patches from
-`src/lib/demoFog.ts` with each search.
+By default the backend uses the Open-Meteo weather forecast. The app then shows:
+
+- fog along each route only, because the API does not return it for the whole map
+- stretches without a forecast as grey dashes, never in the colour of a clear road
+- an "old forecast" notice when the server could not load a newer one
+- no recommendation when the fog is not known well enough to compare routes
+
+Open-Meteo data is licensed CC BY 4.0. Keep the credit in the data notice.
+
+### Synthetic fog
+
+For demos and tests without a forecast, start the backend with
+`FOGROUTE_DEFAULT_EXPOSURE_MODEL=synthetic`. The app then sends made-up fog
+patches from `src/lib/demoFog.ts` with each search.
 
 - The patches are fixed banks around a few places that thin out after sunrise.
   They repeat every day and do not use weather data.
 - Only the fog is invented. Roads come from OpenStreetMap, and the routing
   engine really scores each route against the patches.
-- The exposure score is uncalibrated. Use it only to compare routes on the same
-  trip. It is not visibility, minutes of fog or a chance of an accident.
-- "No fog predicted" does not mean a road is clear or safe.
 - The app labels the fog as synthetic wherever the response says
   `synthetic_exposure: true`. Keep those labels.
 
-When a real model becomes the server's default, the app stops sending patches and
-uses the model's results. The API returns fog along each route, not over the whole
-map, so the fog areas disappear and playback shows only the vehicle and the fog on
-its route. With `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0` and no real model, the app
-says that the server has no fog forecast. See
-[fog-prediction-interface.md](../docs/fog-prediction-interface.md).
+With either source, the exposure score is uncalibrated. Use it only to compare
+routes on the same trip. "No fog predicted" does not mean a road is clear or safe.
+See [fog-prediction-interface.md](../docs/fog-prediction-interface.md).
 
 ## Tests
 
@@ -165,7 +170,7 @@ npm run typecheck
 The tests cover requests, wording, map labels, colour contrast and fog replay. They
 compare the app's fog calculations with answers recorded from the routing engine
 in `tests/fixtures`. After a change to the sample fog or the engine, record them
-again with the backend running:
+again with the backend running on synthetic fog:
 
 ```sh
 node scripts/record-fixtures.mjs http://127.0.0.1:8000
