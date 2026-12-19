@@ -3,6 +3,7 @@ import { useDesign } from '../design/useDesign'
 import { momentAt, routeProfile, routeRaster, type FogField } from '../lib/fogField'
 import { LEVEL_LABEL, type RouteView } from '../lib/journey'
 import { nearestPlace } from '../lib/places'
+import { conditionAt } from '../lib/playback'
 import { clockOf, regionIso } from '../lib/time'
 import { useForecastTime, useJourney } from '../state/journeyContext'
 import { Scrubber } from './Scrubber'
@@ -113,7 +114,7 @@ interface Props {
  * time slides the line sideways.
  */
 export function TimeDistance({ route, field, from, to, startName, endName }: Props) {
-  const { clock } = useJourney()
+  const { clock, view } = useJourney()
   const { time } = useForecastTime()
   const { line } = route
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -122,7 +123,7 @@ export function TimeDistance({ route, field, from, to, startName, endName }: Pro
   const ticks: number[] = []
   for (let t = Math.ceil((from + INDIA) / every) * every - INDIA; t <= to; t += every) ticks.push(t)
   const value = time ?? Date.parse(route.api.departure)
-  const moment = momentAt(route, (value - Date.parse(route.api.departure)) / 1000)
+  const { moment, level } = conditionAt(route, view?.forecast, value)
   const left = (t: number) => `${((t - from) / (to - from)) * 100}%`
   return (
     <div className="td">
@@ -143,7 +144,7 @@ export function TimeDistance({ route, field, from, to, startName, endName }: Pro
         value={value}
         onChange={clock.set}
         label="Forecast time"
-        valueText={`${clockOf(regionIso(value))}${moment ? `, vehicle ${moment.stretch.near ? `near ${moment.stretch.near.name}` : 'on its way'}, ${LEVEL_LABEL[moment.stretch.level]} predicted fog` : ''}`}
+        valueText={`${clockOf(regionIso(value))}${moment ? `, vehicle ${moment.stretch.near ? `near ${moment.stretch.near.name}` : 'on its way'}, ${LEVEL_LABEL[level]} predicted fog` : ''}`}
       >
         {ticks.map((t) => (
           <i key={t} style={{ left: left(t) }} />

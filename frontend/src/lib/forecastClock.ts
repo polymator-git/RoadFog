@@ -1,6 +1,8 @@
 // The forecast time being looked at, kept outside React state: playback moves
 // it every frame, and only the parts that show time should follow.
 
+import { clampTo, type Span } from './playback'
+
 export interface ClockState {
   /** Milliseconds since the epoch, or null when nobody is inspecting a time. */
   time: number | null
@@ -35,6 +37,17 @@ export class ForecastClock {
   }
 
   pause = () => this.set(this.state.time)
+
+  /** Moves the ends of the playback, keeping the playhead between them and a running playback running. */
+  setRange = (range: Span) => {
+    const { time, playing } = this.state
+    if (time === null) return
+    const at = clampTo(range, time)
+    if (playing && at < range.to) {
+      this.write({ time: at, playing })
+      this.play(range.from, range.to)
+    } else if (at !== time || playing) this.set(at)
+  }
 
   play = (from: number, to: number) => {
     cancelAnimationFrame(this.frame)

@@ -7,9 +7,9 @@ import { createPortal } from 'react-dom'
 import { Icon } from '../components/Icon'
 import { useDesign } from '../design/useDesign'
 import { exposureChange, isLittle } from '../lib/describe'
-import { momentAt } from '../lib/fogField'
 import { nameOf } from '../lib/geocode'
 import { LEVEL_LABEL, type JourneyView, type RouteView } from '../lib/journey'
+import { conditionAt } from '../lib/playback'
 import { clockOf, duration, shortDuration } from '../lib/time'
 import { useForecastTime, useJourney } from '../state/journeyContext'
 import { LABEL, placeLabels, type Box, type LabelSpot } from './labels'
@@ -54,10 +54,11 @@ function Pin({ map, at: [lat, lon], anchor = 'center', order = 1, children }: Pi
 
 /** The vehicle at the time being looked at. Alone in following the clock, so playback re-renders little. */
 function Vehicle({ map, route }: { map: MapLibre; route: RouteView }) {
+  const { view } = useJourney()
   const { time } = useForecastTime()
   if (time === null) return null
   const seconds = (time - Date.parse(route.api.departure)) / 1000
-  const moment = momentAt(route, seconds)
+  const { moment, level } = conditionAt(route, view?.forecast, time)
   if (!moment) return null
   const waiting = seconds < 0
   const arrived = seconds >= route.api.drive_s
@@ -66,7 +67,7 @@ function Vehicle({ map, route }: { map: MapLibre; route: RouteView }) {
       <span className="map-vehicle" data-waiting={waiting}>
         <span className="map-vehicle-label">
           {waiting ? `Leaves ${clockOf(route.api.departure)}` : arrived ? `Arrived ${clockOf(route.api.arrival)}` : clockOf(moment.clock)}
-          {!waiting && !arrived && moment.stretch.level !== 'none' && <i data-level={moment.stretch.level}>{LEVEL_LABEL[moment.stretch.level]}</i>}
+          {!waiting && !arrived && level !== 'none' && <i data-level={level}>{LEVEL_LABEL[level]}</i>}
         </span>
         <span className="map-vehicle-dot" />
       </span>

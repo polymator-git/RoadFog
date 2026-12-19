@@ -125,16 +125,22 @@ function toRuns(route: ApiRoute, scale: number): Stretch[] {
 
 const length = (x: Stretch) => x.endS - x.startS
 
-/** Joins runs too short to be worth a line into their longer neighbour. */
+/**
+ * Joins runs too short to be worth a line into their longer neighbour. Runs
+ * without a forecast stay: joined to a known one they would pass for it.
+ */
 function absorbShort(runs: Stretch[]): Stretch[] {
   const out = runs.map((run) => ({ ...run }))
+  const known = (x: Stretch | undefined) => x !== undefined && x.level !== 'unknown'
   while (out.length > 1) {
-    let i = 0
-    for (let j = 1; j < out.length; j++) if (length(out[j]) < length(out[i])) i = j
-    if (length(out[i]) >= ABSORB_BELOW_S) break
-    const before = out[i - 1]
-    const after = out[i + 1]
-    const into = !after || (before && length(before) >= length(after)) ? before : after
+    let i = -1
+    for (let j = 0; j < out.length; j++) {
+      if (known(out[j]) && (known(out[j - 1]) || known(out[j + 1])) && (i < 0 || length(out[j]) < length(out[i]))) i = j
+    }
+    if (i < 0 || length(out[i]) >= ABSORB_BELOW_S) break
+    const before = known(out[i - 1]) ? out[i - 1] : undefined
+    const after = known(out[i + 1]) ? out[i + 1] : undefined
+    const into = (!after || (before && length(before) >= length(after)) ? before : after)!
     into.startS = Math.min(into.startS, out[i].startS)
     into.startM = Math.min(into.startM, out[i].startM)
     into.from = Math.min(into.from, out[i].from)
