@@ -19,8 +19,8 @@ band ``i`` from node ``v``, left at time ``t``, costs at least::
 
 The bound is the minimum over the bands still within reach at ``t``.
 
-Everything comes from shortest-path trees with fixed weights (``arrays``). A
-road's weight uses the best forecast in any cell it touches during a window of
+Everything comes from shortest-path trees with fixed weights over chains of
+roads (``chains``; "road" below means such a chain). A road's weight uses the best forecast in any cell it touches during a window of
 time that no useful route can leave. Windows start from free-flow times and
 tighten in rounds: better windows give slower best speeds, which give better
 windows. Every quantity errs towards cheaper, so the bound is admissible and
@@ -38,7 +38,8 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from ..schemas import EdgeId, Snap
-from .arrays import GraphArrays, snap_starts
+from .arrays import GraphArrays
+from .chains import Chains
 
 SAFETY = 1 - 1e-9   # on summed costs
 CLOCK_S = 1e-3      # on times: far above rounding, far below relevance
@@ -55,7 +56,16 @@ def applies(context) -> bool:
         context.travel_time_invariant or getattr(context.travel_time, "field", None) is context.exposure)
 
 
-def _split(starts: Mapping[int, float]) -> tuple[np.ndarray, np.ndarray]:
+def _starts(chains: Chains, snaps: Sequence[Snap], share, weights: np.ndarray, end: np.ndarray):
+    """Tree starts ``(nodes, costs)`` for snapped ends: node ``end`` of each snapped
+    road, at the cost of the part of that road still to drive (``share(fraction)``)."""
+    starts: dict[int, float] = {}
+    for snap in snaps:
+        k = chains.chain[chains.arrays.edge_index[snap.edge_id]]
+        cost = share(snap.fraction) * float(weights[k]) if share(snap.fraction) else 0.0
+        node = int(end[k])
+        if cost < starts.get(node, math.inf) and math.isfinite(cost):
+            starts[node] = cost
     return np.array(list(starts), int), np.array(list(starts.values()), float)
 
 
@@ -69,7 +79,7 @@ class Conditions:
     def __init__(self, context, arrays: GraphArrays):
         field, travel = context.exposure, context.travel_time
         self.slot_s = field.slot_s
-        self.group, groups = arrays.cell_groups(field.cell_deg)
+        _, groups = arrays.cell_groups(field.cell_deg)
         cells = sorted({c for group in groups for c in group})
         self.first_slot, rates, visibility = field.lattice(cells)
         # One unknown slot at either end; every time outside the forecast lands there.
@@ -125,11 +135,6 @@ class ForecastBound:
         self.horizon = horizon_s
         self.price_route = price
         self.known_cost = known_cost
-        self.penalty = None
-        if factors:
-            self.penalty = np.ones(len(arrays.edges))
-            for eid, factor in factors.items():
-                self.penalty[arrays.edge_index[eid]] = factor
         # Windows and conditions do not depend on the objective: every search
         # of this departure between the same snaps shares them.
         key = (tuple((s.edge_id, s.fraction) for s in origins),
@@ -137,6 +142,18 @@ class ForecastBound:
         self.windows = context.forecast_windows.get(key)
         if self.windows is None:
             self.windows = context.forecast_windows[key] = Windows(context, origins, destinations, horizon_s)
+        self.chains = chains = self.windows.chains
+        # The share by which penalties raise the cost of each road's seconds and metres.
+        self.extra_s = self.extra_m = None
+        if factors:
+            self.extra_s, self.extra_m = np.zeros(len(chains.free)), np.zeros(len(chains.free))
+            free = context.fastest_seconds()
+            for eid, factor in factors.items():
+                road = arrays.edge_index[eid]
+                chain = chains.chain[road]
+                if chain >= 0:
+                    self.extra_s[chain] += (factor - 1.0) * float(free[road]) / max(float(chains.free[chain]), 1e-12)
+                    self.extra_m[chain] += (factor - 1.0) * float(arrays.metres[road])
         self.index = arrays.node_index
         self.bands: list[tuple] = []
         self.left = self.windows.left_list
@@ -163,63 +180,66 @@ class ForecastBound:
 
     # --- construction ---
 
+    def _weights(self, rate, seconds, closed, time: bool):
+        """Cost of each road, with or without its plain time. Penalties multiply
+        the whole cost; what they add to the time is never left out."""
+        weights = self.w_exp * rate * seconds + self.w_dist * self.chains.metres
+        if time:
+            weights += self.w_time * seconds
+        if self.extra_s is not None:
+            weights += self.extra_s * (self.w_exp * rate + self.w_time) * seconds + self.w_dist * self.extra_m
+        return np.where(closed, np.inf, weights)
+
     def _tree(self, rate: np.ndarray, seconds: np.ndarray, closed: np.ndarray):
         """Least cost to the destination besides the time itself, and its tree."""
-        arrays = self.arrays
-        weights = self.w_exp * rate * seconds + self.w_dist * arrays.metres
-        if self.penalty is not None:
-            # A penalty multiplies the whole cost; the plain time is counted apart.
-            weights = self.penalty * weights + (self.penalty - 1.0) * self.w_time * seconds
-        weights = np.where(closed, np.inf, weights)
-        starts = snap_starts(arrays, self.destinations, lambda f: f, weights, arrays.tail)
-        starts = {n: c for n, c in starts.items() if math.isfinite(c)}
-        cost, towards = arrays.reverse.tree(weights, *_split(starts))
-        return cost, towards, weights
+        chains = self.chains
+        weights = self._weights(rate, seconds, closed, time=False)
+        cost, towards = chains.tree(weights, *_starts(chains, self.destinations, lambda f: f, weights, chains.tail),
+                                    reverse=True)
+        # Inside a chain only its plain share counts: which part a penalty is on is not kept.
+        per_free = np.where(closed, np.inf, self.w_exp * rate * seconds / np.maximum(chains.free, 1e-12))
+        return chains.spread_back(cost, per_free, self.w_dist), towards, weights
 
     def _offer(self, rate, seconds, closed) -> None:
         """Price the best route of a tree that also counts the time."""
         if self.price_route is None:
             return
-        arrays = self.arrays
-        weights = self.w_exp * rate * seconds + self.w_dist * arrays.metres + self.w_time * seconds
-        if self.penalty is not None:
-            weights = self.penalty * weights
-        weights = np.where(closed, np.inf, weights)
-        starts = snap_starts(arrays, self.destinations, lambda f: f, weights, arrays.tail)
-        starts = {n: c for n, c in starts.items() if math.isfinite(c)}
-        if not starts:
-            return
-        cost, towards = arrays.reverse.tree(weights, *_split(starts))
-        self._follow(cost, towards, weights)
+        chains = self.chains
+        weights = self._weights(rate, seconds, closed, time=True)
+        starts = _starts(chains, self.destinations, lambda f: f, weights, chains.tail)
+        if len(starts[0]):
+            cost, towards = chains.tree(weights, *starts, reverse=True)
+            self._follow(cost, towards, weights)
 
     def _follow(self, cost, towards, weights) -> None:
-        arrays = self.arrays
+        arrays, chains = self.arrays, self.chains
         best, origin = math.inf, None
         for snap in self.origins:
-            k = arrays.edge_index[snap.edge_id]
+            k = chains.chain[arrays.edge_index[snap.edge_id]]
             # The origin road may be closed to later entry but is being driven already.
             first = (1.0 - snap.fraction) * (float(weights[k]) if math.isfinite(weights[k]) else 0.0)
-            total = first + float(cost[arrays.head[k]])
+            total = first + float(cost[chains.head[k]])
             if total < best:
                 best, origin = total, snap
         if origin is None:
             return
-        end = len(arrays.node_ids)
-        edges: list[EdgeId] = [origin.edge_id]
-        at = int(arrays.head[arrays.edge_index[origin.edge_id]])
+        end = len(chains.anchors)
+        roads: list[int] = []
+        at = int(chains.anchor_of[arrays.head[arrays.edge_index[origin.edge_id]]])
         while towards[at] != end:
             after = int(towards[at])
-            edge = arrays.edge_between(arrays.node_ids[at], arrays.node_ids[after], weights) if after >= 0 else None
-            if edge is None:
+            chain = chains.between(at, after, weights) if after >= 0 else None
+            if chain is None:
                 return
-            edges.append(edge)
+            roads += chain
             at = after
-        goals = [s for s in self.destinations if arrays.graph.edges[s.edge_id].id.u == arrays.node_ids[at]]
-        goal = min(goals, key=lambda s: s.fraction * weights[arrays.edge_index[s.edge_id]] if s.fraction else 0.0)
-        edges.append(goal.edge_id)
-        route = (tuple(edges), origin, goal)
-        if route[0] not in self.routes:
-            self.routes[route[0]] = route
+        node = arrays.node_ids[chains.anchors[at]]
+        goals = [s for s in self.destinations if s.edge_id.u == node]
+        goal = min(goals, key=lambda s: s.fraction * weights[chains.chain[arrays.edge_index[s.edge_id]]]
+                   if s.fraction else 0.0)
+        edges = (origin.edge_id, *(arrays.edges[k].id for k in roads), goal.edge_id)
+        if edges not in self.routes:
+            route = self.routes[edges] = (edges, origin, goal)
             self.known_cost = min(self.known_cost, self.price_route(route))
 
     def _build(self) -> None:
@@ -257,28 +277,36 @@ class Windows:
         self.arrays = arrays = GraphArrays.of(context.graph)
         self.origins, self.destinations, self.horizon = origins, destinations, horizon_s
         self.departs = context.start.timestamp()
-        self.free = context.fastest_seconds()
-        self.open = arrays.open_edges(context.policy)
         shared = context.shared
+        ends = frozenset(arrays.edge_index[s.edge_id] for tiers in (context.origin_tiers, context.destination_tiers,
+                                                                    (origins, destinations)) for t in tiers for s in t)
+        if ("chains", ends) not in shared:
+            shared["chains", ends] = Chains(arrays, arrays.open_edges(context.policy),
+                                            arrays.cell_groups(context.exposure.cell_deg)[0],
+                                            context.fastest_seconds(), ends)
+        self.chains = chains = shared["chains", ends]
+        self.free, self.open = chains.free, chains.usable
         if "conditions" not in shared:
             shared["conditions"] = Conditions(context, arrays)
         self.conditions = shared["conditions"]
 
-        tail, head = arrays.tail, arrays.head
+        tail, head = chains.tail, chains.head
         # ``reach``: earliest arrival per node. ``left``: least seconds to the destination.
         seconds = np.where(self.open, self.free, np.inf)
-        reach, left = self._reach(seconds), self._left(seconds)
+        slowness = np.where(self.open, 1.0, np.inf)
+        reach, left = self._reach(seconds, slowness), self._left(seconds, slowness)
         for _ in range(ROUNDS):
             enter, leave = reach[tail], horizon_s - left[head]
             closed = ~self.open | ~(enter <= leave + 2 * CLOCK_S)
             slowness = self._best(self.conditions.slowness, enter, leave, closed)
+            slowness = np.where(closed, np.inf, slowness)
             seconds = np.where(closed, np.inf, self.free * slowness)
-            reach, left = self._reach(seconds), self._left(seconds)
+            reach, left = self._reach(seconds, slowness), self._left(seconds, slowness)
         self.reach, self.left = reach, left
         self.left_list = memoryview(left)
         arrival = math.inf
         for snap in destinations:
-            k = arrays.edge_index[snap.edge_id]
+            k = chains.chain[arrays.edge_index[snap.edge_id]]
             arrival = min(arrival, float(reach[tail[k]])
                           + (snap.fraction * float(seconds[k]) if math.isfinite(seconds[k])
                              else snap.fraction * float(self.free[k])))
@@ -290,42 +318,46 @@ class Windows:
         # The snapped roads themselves may lie outside the windows of through
         # traffic; their free-flow time is always a valid bound.
         usable = np.where(np.isfinite(seconds), seconds, self.free)
-        return _split(snap_starts(self.arrays, snaps, share, usable, end))
+        return _starts(self.chains, snaps, share, usable, end)
 
-    def _reach(self, seconds):
-        cost, _ = self.arrays.forward.tree(seconds, *self._snapped(self.origins, lambda f: 1.0 - f, seconds,
-                                                                  self.arrays.head), limit=self.horizon + 1)
-        return cost - CLOCK_S
+    def _reach(self, seconds, slowness):
+        limit, chains = self.horizon + 1, self.chains
+        cost, _ = chains.tree(seconds, *self._snapped(self.origins, lambda f: 1.0 - f, seconds, chains.head),
+                              reverse=False, limit=limit)
+        return chains.spread_on(cost, slowness, limit) - CLOCK_S
 
-    def _left(self, seconds):
-        cost, _ = self.arrays.reverse.tree(seconds, *self._snapped(self.destinations, lambda f: f, seconds,
-                                                                  self.arrays.tail), limit=self.horizon + 1)
-        return cost * SAFETY - CLOCK_S
+    def _left(self, seconds, slowness):
+        limit, chains = self.horizon + 1, self.chains
+        cost, _ = chains.tree(seconds, *self._snapped(self.destinations, lambda f: f, seconds, chains.tail),
+                              reverse=True, limit=limit)
+        return chains.spread_back(cost, slowness, limit=limit) * SAFETY - CLOCK_S
 
     def _best(self, table, enter, leave, closed):
         c = self.conditions
         enter, leave = np.where(closed, 0.0, enter), np.where(closed, 0.0, leave)
-        return c.best(table, c.group, c.slot(self.departs + enter), c.slot(self.departs + leave))
+        return c.best(table, self.chains.group, c.slot(self.departs + enter), c.slot(self.departs + leave))
 
     def _price(self, enter, leave, closed):
         """``(least exposure per second, least seconds)`` per road; the minimum of
         each over the window, so their product bounds the exposure."""
         rate = self._best(self.conditions.rate, enter, leave, closed)
-        return rate, np.maximum(self.free * self._best(self.conditions.slowness, enter, leave, closed) - TICK_S, 0.0)
+        seconds = self.free * self._best(self.conditions.slowness, enter, leave, closed) - TICK_S * self.chains.roads
+        return rate, np.maximum(seconds, 0.0)
 
     def band(self, arrival: float):
         """``(rate, seconds, closed, latest)`` for routes arriving by ``arrival``."""
         known = self._bands.get(arrival)
         if known is None:
-            tail, head = self.arrays.tail, self.arrays.head
+            tail, head = self.chains.tail, self.chains.head
             enter = self.reach[tail]
             # Destination roads are left at the destination, part of the way along.
             leave = arrival - self.left[head]
-            ends = [self.arrays.edge_index[s.edge_id] for s in self.destinations]
+            ends = [self.chains.chain[self.arrays.edge_index[s.edge_id]] for s in self.destinations]
             leave[ends] = arrival
             closed = ~self.open | ~(enter <= leave + 2 * CLOCK_S)
             rate, seconds = self._price(enter, leave, closed)
-            left = self._left(np.where(closed, np.inf, seconds))
+            left = self._left(np.where(closed, np.inf, seconds),
+                              np.where(closed, np.inf, seconds / np.maximum(self.free, 1e-12)))
             leave = arrival - left[head]
             leave[ends] = arrival
             closed |= ~(enter <= leave + 2 * CLOCK_S)
@@ -337,7 +369,7 @@ class Windows:
     def at_earliest(self):
         """Every road at the forecast met when reached as early as possible."""
         if self._early is None:
-            enter = self.reach[self.arrays.tail]
+            enter = self.reach[self.chains.tail]
             closed = ~self.open | ~np.isfinite(enter)
             rate, seconds = self._price(enter, enter, closed)
             self._early = (rate, seconds, closed)
