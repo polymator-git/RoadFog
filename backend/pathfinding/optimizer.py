@@ -12,7 +12,10 @@
    priced by ``wait_weight``) so leaving now and leaving later compare.
 
 The engine never imports the fog model: the caller passes an
-``ExposureEvaluator``. Work is bounded by ``time_budget_s``: searches get
+``ExposureEvaluator`` and, optionally, a ``travel_time`` hook that wraps the
+region's free-flow speeds (for example to slow down in predicted fog). An
+evaluator with ``prepare`` loads its forecast for the whole corridor before
+the first search, so searches never wait on the network. Work is bounded by ``time_budget_s``: searches get
 what is left and report truncation; graph loading is bounded by the
 store's segment cap instead. A ``cancel`` event (``plan(..., cancel=)``)
 stops the plan cooperatively: searches stop at their next deadline check
@@ -50,6 +53,7 @@ from .travel_time import FreeFlowTravelTime, TravelTimeProvider
 from .traversal import find_feasible_path
 
 MAX_WINDOW = timedelta(hours=24)
+FORECAST_MARGIN = timedelta(hours=24)  # longest drive whose forecast is loaded up front
 
 
 class PlanCancelled(RuntimeError):
@@ -230,8 +234,12 @@ class RoutingEngine:
                 return graph, info, True
         return graph, info, False
 
-    def plan(self, request: RouteRequest, exposure: ExposureEvaluator, *, cancel=None) -> RoutePlan:
-        """``cancel``: optional object with ``is_set()``; see the module notes."""
+    def plan(self, request: RouteRequest, exposure: ExposureEvaluator, *, cancel=None,
+             travel_time: Callable[[TravelTimeProvider, ExposureEvaluator], TravelTimeProvider] | None = None,
+             ) -> RoutePlan:
+        """``cancel``: optional object with ``is_set()``; see the module notes.
+        ``travel_time(base, exposure)`` replaces the region's travel times for
+        this plan only."""
         began = time.perf_counter()
         deadline = began + request.time_budget_s
         timings: dict = {}
@@ -250,6 +258,8 @@ class RoutingEngine:
         region = getattr(provider, "region", None)
         policy = FeasibilityPolicy(request.profile, request.closures)
         travel = self.travel_time(provider)
+        if travel_time is not None:
+            travel = travel_time(travel, exposure)
         start = request.departure.astimezone(timezone.utc)
 
         def probe(graph):
@@ -257,6 +267,12 @@ class RoutingEngine:
             # anyway, it applies exactly the rules every later search applies,
             # and its lower bounds stay in the context for the other searches.
             check_cancel()
+            prepare = getattr(exposure, "prepare", None)
+            if prepare is not None:
+                loading = time.perf_counter()
+                prepare(graph, start, (request.latest_departure or start) + FORECAST_MARGIN)
+                timings["forecast_s"] = round(timings.get("forecast_s", 0.0) + time.perf_counter() - loading, 3)
+                check_cancel()
             context = SearchContext(graph, policy, travel, exposure, start, request.origin,
                                     request.destination, max_snap_m=request.max_snap_m)
             context.cancel = cancel

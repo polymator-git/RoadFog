@@ -27,7 +27,8 @@ Code: `backend/pathfinding/forecast.py` (types), `backend/pathfinding/prediction
 | `valid_time` | aware `datetime` | Required |
 | `source` | str | Required; shown as provenance |
 | `probability` | float in [0, 1], or `None` | Yes. `None` makes the stretch's exposure unknown |
-| `visibility_m` | float, metres, or `None` | Carried; unused until the aggregation is agreed |
+| `risk_score` | float in [0, 100], or `None` | A heuristic index; never read as a probability |
+| `visibility_m` | float, metres ≥ 0, or `None` | Yes: exposure and speeds of `open_meteo` |
 | `status` | `"ok"` or any other string | Anything but `"ok"` means unknown exposure |
 | `confidence` | float or `None` | Carried; not used or shown |
 | `coverage` | str or `None` | Free-text label; not used |
@@ -38,6 +39,7 @@ Code: `backend/pathfinding/forecast.py` (types), `backend/pathfinding/prediction
 |---|---|---|
 | `predict_batch(queries)` | yes | Synchronous and thread-safe: one provider serves several concurrent requests. An exception or a wrong-length answer makes the whole batch unknown, never zero. |
 | `coverage()` → `(start, end)` | strongly recommended | Aware datetimes. Traversals outside it are `outside_horizon`; no departure outside it is ever recommended. |
+| `prefetch(points, start, end)` | if predictions come over the network | Called once per corridor before any search, so that no search waits on a download. |
 | `source`, `version` | recommended | Shown in responses as `prediction:<source>@<version>`. |
 | `synthetic` | only for mocks | `True` marks test/demo data; every response using it is flagged (below). |
 
@@ -101,15 +103,44 @@ send `"exposure": {"model": "fog_v1"}`, or the server sets
 - In production set `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`. Every synthetic
   request is then refused with 422 `synthetic_exposure_disabled`.
 
-## Decisions needed from the fog team
+## The `open_meteo` model
 
-1. **Exposure semantics.** The placeholder `probability_seconds` multiplies fog
-   probability by seconds driven, in "provisional probability-weighted seconds".
-   Replace it through `exposure_of` (for example a visibility threshold) and name the units.
-2. **Grid and time step**, to set `cell_deg` and `slot_s`, and how the model
-   interpolates between them.
-3. **Forecast horizon and issue cadence.** Departure windows reach up to 24 h ahead.
-4. **Uncertainty.** `FogPrediction.confidence` and `ExposureEstimate.uncertainty`
-   exist, but nothing fills or shows them yet. Decide whether and how to show them per route.
-5. **Spatial coverage.** Road data currently covers Geofabrik's Northern Zone of
-   India. Points the model does not cover should return a status other than `"ok"`.
+`backend/pathfinding/environment.py`, registered by `main.py`. A real weather
+forecast, scored with the fog team's heuristic indices. It is not the trained
+XGBoost model (see below) and not a calibrated fog probability.
+
+| Aspect | Behaviour |
+|---|---|
+| Grid | 0.1° cells (`FOGROUTE_FORECAST_CELL_DEG`); Open-Meteo's own grid here is about 0.07° |
+| Time | The forecast hour nearest to the expected arrival, in half-hour slots; nothing is interpolated |
+| Coverage | Today 00:00 UTC to 7 days ahead |
+| Network | One download per corridor (100 places per HTTP request), shared by all requests, reused for 30 minutes. Delhi–Chandigarh is about 200 places, and Open-Meteo counts each as a call |
+| Outage | Exposure unknown and no recommendation. A forecast up to 6 hours old stays in use; failed downloads are retried after a minute |
+| Exposure | `visibility` (default): visibility index / 100 × seconds; 0 at 10 km or more, 1 at 200 m or less. `combined` (`FOGROUTE_FOG_INDEX`): 45% favourability + 55% visibility; about 0.1 even in clear, calm air |
+| Speeds | Free flow × 0.30 below 200 m, 0.40 below 500 m, 0.55 below 1 km, 0.70 below 2 km, 0.85 below 5 km. Uncalibrated. `FOGROUTE_VISIBILITY_SPEEDS=0` turns this off |
+| Satellite | Optional INSAT product (`FOGROUTE_INSAT_*`), blended only into the `combined` index, within one hour and about 11 km of the observation. Not validated on a live MOSDAC file |
+
+Light haze nearly everywhere makes many routes almost equal. With a loaded
+forecast, the balanced route may therefore cost up to 1% more than the best one,
+the lowest-exposure route 5% and alternatives 10%, and each search has a label
+cap. Responses mark such routes `approximate`.
+
+## The station model
+
+`GET /api/predict-station/{station}` runs the trained XGBoost classifier: low
+visibility (below 1,000 m) 30 minutes ahead at one of its METAR stations, from
+the last six hours of observations (`FOGROUTE_METAR_CSV`). It cannot score a road
+or a later arrival time, so routing does not use it. It was trained with class
+weights and not recalibrated, so its output ranks situations and is higher than
+the real frequency (`probability_calibrated: false`).
+
+## Open decisions
+
+1. **Exposure index.** Whether `visibility`, `combined` or a validated model
+   should drive routing.
+2. **Exposure scale.** Exposure is normalised by the fastest route's exposure,
+   so on a hazy day a little haze weighs as much as dense fog on a foggy one. A
+   fixed reference (`preferences.exposure_ref`) would change that.
+3. **Speed factors.** They need calibration. Slower driving also lengthens
+   exposure, which is seconds in fog, so low visibility counts twice on purpose.
+4. **Uncertainty.** No confidence is filled in, because nothing measures one yet.

@@ -34,6 +34,11 @@ Environment variables, which may also be set in `backend/.env` (see
 | `FOGROUTE_GRAPH_CACHE` | 3 | Corridor graphs kept in memory per worker |
 | `FOGROUTE_MAX_CONCURRENT_PLANS` | 2 | Plans computed at once per worker; others queue |
 | `FOGROUTE_DEFAULT_EXPOSURE_MODEL` | `synthetic` | Model used when a request names none |
+| `FOGROUTE_FOG_INDEX` | `visibility` | Exposure index of `open_meteo`: `visibility` or `combined` |
+| `FOGROUTE_VISIBILITY_SPEEDS` | 1 | Set 0 to keep free-flow speeds in fog |
+| `FOGROUTE_FORECAST_CELL_DEG` | 0.1 | Forecast grid; smaller cells use more of the Open-Meteo quota |
+| `FOGROUTE_METAR_CSV` | `backend/data/raw/iem_metar/METAR_2025_2026.csv` | Observations for the station model; without them it answers 503 |
+| `FOGROUTE_INSAT_*` | unset | Optional satellite product; see `satellite_from_env` in `pathfinding/environment.py` |
 | `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE` | 1 | Set 0 in production to refuse mock fog data (422) |
 
 ## Memory and CPU
@@ -75,10 +80,13 @@ process. Nearby endpoints share a cached graph: corridors are anchored to a
 
 ## Exposure
 
-The real fog model is registered with `register_exposure_model` (see
-`docs/fog-prediction-interface.md`). Until then, responses use synthetic
-exposure and say so. In production, set `FOGROUTE_DEFAULT_EXPOSURE_MODEL` to
-the real model and `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`.
+`open_meteo`, a real weather forecast scored with heuristic indices, is
+registered at start-up (see `docs/fog-prediction-interface.md`). The default is
+still synthetic exposure, which responses say. In production, set
+`FOGROUTE_DEFAULT_EXPOSURE_MODEL=open_meteo` and
+`FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE=0`. The server then needs outbound HTTPS to
+`api.open-meteo.com`. Check its terms and daily limit: each worker keeps its own
+forecast cache, and a 250 km corridor counts as about 200 calls.
 
 ## Health
 

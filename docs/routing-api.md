@@ -14,6 +14,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
 |---|---|
 | `POST /api/v1/optimize-route` | Route alternatives and, given a window, the best departure time |
 | `POST /api/v1/routing/prewarm` | Load and cache the road graph for `{origin, destination}` ahead of requests |
+| `POST /api/v1/navigation/start`, `POST …/{session_id}/location`, `GET`/`DELETE …/{session_id}` | Follow a trip and replan from reported positions (see `PATHFINDING_INTEGRATION.md`) |
 | `GET /api/v1/routing/status` | Regions, storage health, exposure models, plan slots, cache counters (no filesystem paths) |
 
 ## Conventions
@@ -45,13 +46,14 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
 | `preferences.exposure_ref` | fastest route's exposure | Scale of the exposure term |
 | `vehicle` | `{"mode": "motorcar"}` | `mode`: motorcar, motorcycle, hgv, bus; optional `height_m`, `width_m`, `length_m`, `weight_t` |
 | `closures` | `[]` | Up to 50 `{way_ids, node_ids, start, end, reason}` (OSM ids) |
-| `exposure.model` | server default | `synthetic`, `mock_provider`, or the registered fog model |
+| `algorithm` | `time_dependent_astar` | Also `astar`, `time_dependent`: aliases of the same search |
+| `exposure.model` | server default | `open_meteo` (real forecast), or the mocks `synthetic` and `mock_provider` |
 | `exposure.patches` | `[]` | Mocks only: up to 100 `{lat, lon, radius_m, intensity 0–1, start, end}` |
 | `exposure.coverage_hours` | unbounded | Mocks only: forecast valid this long after the earliest departure |
 | `options.alternatives` | 2 | 0–5 extra diverse routes |
 | `options.pareto` | false | Also search a bounded Pareto set (slower) |
 | `options.time_budget_s` | 30 | 1–120 |
-| `options.time_resolution_s` | 60 | 0–900 arrival-time bucket; 0 is exact but slower |
+| `options.time_resolution_s` | 60 (300 with `open_meteo`) | 0–900 arrival-time bucket; 0 is exact but slower |
 | `options.departure_step_minutes` | 30 | 5–180 coarse departure grid |
 | `options.departure_refine_minutes` | 5 | 1–60 finest refinement |
 | `options.max_departure_searches` | 6 | 0–20 |
@@ -128,7 +130,7 @@ Recorded from the Northern India store, with geometry and segments cut to their 
   "scales": {"time_s": 2177.7, "distance_m": 35915.9, "exposure": 647.5},
   "horizon_s": 2722.1,
   "provenance": {
-    "engine": "fogroute-pathfinding/0.7",
+    "engine": "fogroute-pathfinding/0.8",
     "graph": {"source": "OpenStreetMap (https://download.geofabrik.de/asia/india/northern-zone-latest.osm.pbf)",
               "region": "india-northern", "osm_timestamp": "2026-12-16T21:21:18Z",
               "built_at": "2026-12-17T21:26:48.944798+00:00"},
@@ -160,6 +162,8 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 | `routes[].roles` | `fastest`, `lowest_exposure`, `balanced`, `shortest`, `alternative`, `pareto`; one route can hold several. `leave_now` is the same trip without waiting, for comparison, and is never recommended |
 | `routes[].vs_fastest` | On every route but the fastest: `extra_drive_s`, `extra_m`, `arrival_change_s`, `exposure_change`, `exposure_change_ratio` |
 | `routes[].exposure.status` | `ok`, `unavailable` or `outside_horizon`; `value` is `null` unless `ok` |
+| `routes[].fog_summary` | Only with point forecasts (`open_meteo`): `minimum_visibility_m`, `high_or_severe_segments`, `unknown_segments`, `overall_severity`. Segments then also carry `predicted_visibility_m`, `effective_speed_kmh`, `fog_score`, `severity`, `data_source` and `data_valid_time` |
+| `provenance.travel_time` | `free_flow_estimate`, or `visibility_adjusted_free_flow` when forecast visibility slows traffic |
 | `routes[].approximate` | From a time-bucketed or truncated search |
 | `departure_optimisation` | `null` without a window; otherwise `best`, `leave_now`, every examined `options` entry, the non-dominated `frontier`, and `stats` |
 | `rejected` | Candidates dropped, with the reason |
@@ -185,5 +189,10 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 Measured on a laptop with a warm graph: 0.3–3 s for 25–100 km trips, and about
 10 s for Delhi–Chandigarh (250 km), with or without a departure window. The
 first request on a corridor also loads its graph, which takes 0.5–3 s from
-local SSD. Call `POST /api/v1/routing/prewarm` when the user picks endpoints,
+local SSD.
+
+With `open_meteo`, downloading a corridor's forecast adds 1–5 s every half hour. In
+haze, short trips then take about 1 s and Delhi–Chandigarh 20–30 s, or up to the
+time budget with a departure window: thousands of routes are almost equal there.
+Call `POST /api/v1/routing/prewarm` when the user picks endpoints,
 and set the client timeout to at least `time_budget_s` + 10 s.

@@ -1,8 +1,8 @@
 
-from services.routing_api import fetch_routes
+from services.routing_api import fetch_routes, haversine_km
 from services.weather_api import fetch_weather
 from models.spatial_interpolation import interpolate_idw
-from models.fog_estimator import estimate_fog_favourability
+from services.graph_fog_scoring import score_weather_record
 
 
 WEATHER_FIELDS = [
@@ -32,6 +32,7 @@ def build_station_values(locations, hour_index):
             "wind_speed_kmh": hourly["wind_speed_10m"][hour_index],
             "cloud_cover_percent": hourly["cloud_cover"][hour_index],
             "model_visibility_m": hourly["visibility"][hour_index],
+            "timestamp": hourly["time"][hour_index],
         })
 
     return stations
@@ -61,19 +62,74 @@ def estimate_point_weather(point, stations):
     if any(weather[field] is None for field in required_fields):
         return None
 
-    fog_estimate = estimate_fog_favourability(
-        temperature=weather["temperature_c"],
-        dew_point=weather["dew_point_c"],
-        humidity=weather["humidity_percent"],
-        wind_speed=weather["wind_speed_kmh"],
-        cloud_cover=weather["cloud_cover_percent"],
-    )
+    score = score_weather_record({
+        "temperature_c": weather["temperature_c"],
+        "dewpoint_c": weather["dew_point_c"],
+        "humidity_percent": weather["humidity_percent"],
+        "wind_speed_kmh": weather["wind_speed_kmh"],
+        "cloud_cover_percent": weather["cloud_cover_percent"],
+        "visibility_m": weather["model_visibility_m"],
+        "source": "Open-Meteo",
+        "valid_time": stations[0].get("timestamp"),
+    })
 
     return {
         **point,
         **weather,
-        **fog_estimate,
+        "dewpoint_depression_c": round(
+            weather["temperature_c"] - weather["dew_point_c"], 2
+        ),
+        **score,
     }
+
+
+def build_edge_forecast(route, points):
+    """Aggregate adjacent sampled route points into distance-aware edges."""
+    by_index = {point["point_index"]: point for point in points}
+    edges = []
+    sampled = route["sampled_points"]
+    for index in range(len(sampled) - 1):
+        left = by_index.get(index)
+        right = by_index.get(index + 1)
+        start = sampled[index]
+        end = sampled[index + 1]
+        length_m = haversine_km(
+            start["latitude"], start["longitude"],
+            end["latitude"], end["longitude"],
+        ) * 1000
+        if left is None or right is None:
+            edges.append({
+                "edge_id": f"route_edge_{index}",
+                "source_index": index,
+                "target_index": index + 1,
+                "length_m": round(length_m, 2),
+                "combined_edge_risk_score": None,
+                "risk_category": "UNAVAILABLE",
+                "data_quality": "UNAVAILABLE",
+            })
+            continue
+        combined = [
+            left.get("combined_road_risk_score"),
+            right.get("combined_road_risk_score"),
+        ]
+        visibility = [
+            point.get("predicted_visibility_m")
+            for point in (left, right)
+            if point.get("predicted_visibility_m") is not None
+        ]
+        edge_score = sum(combined) / 2 if all(value is not None for value in combined) else None
+        edges.append({
+            "edge_id": f"route_edge_{index}",
+            "source_index": index,
+            "target_index": index + 1,
+            "length_m": round(length_m, 2),
+            "combined_edge_risk_score": round(edge_score, 2) if edge_score is not None else None,
+            "max_combined_road_risk_score": max(combined) if all(value is not None for value in combined) else None,
+            "minimum_predicted_visibility_m": min(visibility) if visibility else None,
+            "risk_category": left.get("risk_category") if edge_score is not None else "UNAVAILABLE",
+            "data_quality": "COMPLETE" if edge_score is not None else "PARTIAL",
+        })
+    return edges
 
 
 async def build_route_fog_forecast(hours=24):
@@ -113,6 +169,7 @@ async def build_route_fog_forecast(hours=24):
             hourly_results.append({
                 "timestamp": timestamp,
                 "points": estimated_points,
+                "edges": build_edge_forecast(route, estimated_points),
             })
 
         route_results.append({
@@ -121,6 +178,7 @@ async def build_route_fog_forecast(hours=24):
             "duration_minutes": route["duration_minutes"],
             "geometry": route["geometry"],
             "sampled_points": len(route["sampled_points"]),
+            "sampled_coordinates": route.get("sampled_coordinates", []),
             "hourly_forecast": hourly_results,
         })
 

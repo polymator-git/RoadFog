@@ -21,7 +21,7 @@ departure is wasteful, so departures are explored coarse to fine:
    on the best J at that departure.
 4. Searches where they can matter. Each departure also has an admissible
    lower bound: wait plus the least possible drive time and distance, with
-   exposure counted as zero. Departures are searched in order of their upper
+   exposure counted as zero (or at the evaluator's ``exposure_floor``). Departures are searched in order of their upper
    bound; one whose lower bound cannot beat the best J found so far is
    skipped (pruned), with no loss. Each search is the single-objective
    time-dependent search of ``search.time_dependent``.
@@ -47,10 +47,14 @@ from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, R
 from .evaluation import RouteEvaluation, evaluate_route
 from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
+from .search.forecast_bound import ForecastBound, applies
 from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
 
 TOLERANCE = 1e-9  # relative slack when comparing J against a bound
 MAX_GRID = 289    # departures in one coarse grid (24 h at 5 min)
+
+
+FORECAST_TOLERANCE = 0.01  # per route search, only with a real forecast loaded (see ``search_route``)
 
 
 @dataclass(frozen=True)
@@ -230,10 +234,24 @@ def optimise_departure(
     drive_limit = max(opts.detour.limit_s(base), 1.0)
     lb_s, lb_m = context.drive_lower_bounds()
     w = opts.weights
+    least_exposure = context.exposure_floor * lb_s
 
     def lower_bound(wait: float) -> float:
         return (w.time * (lb_s + opts.wait_weight * wait) / scales.time_s
-                + w.distance * lb_m / scales.distance_m)
+                + w.distance * lb_m / scales.distance_m
+                + w.exposure * least_exposure / scales.exposure)
+
+    def forecast_bound(wait: float) -> float:
+        """A tighter bound from the loaded forecast, worth one Dijkstra to skip a search."""
+        ctx = context_at(wait)
+        origins = [s for tier in ctx.origin_tiers for s in tier]
+        destinations = [s for tier in ctx.destination_tiers for s in tier]
+        if (not applies(ctx) or not w.exposure
+                or {s.edge_id for s in origins} & {s.edge_id for s in destinations}):  # a trip along one road
+            return -math.inf
+        bound = ForecastBound(ctx, origins, destinations, w.time / scales.time_s, w.distance / scales.distance_m,
+                              w.exposure / scales.exposure, {}, drive_cap(wait))
+        return w.time * opts.wait_weight * wait / scales.time_s + bound.route_bound()
 
     coverage = _coverage(context.exposure)
     contexts: dict[float, SearchContext] = {0.0: context}
@@ -319,7 +337,8 @@ def optimise_departure(
         nonlocal truncated
         ctx = context_at(wait)
         result = search_route(ctx, w, scales, time_resolution_s=opts.time_resolution_s,
-                              max_duration_s=drive_cap(wait), timeout_s=budget(opts.search_timeout_s))
+                              max_duration_s=drive_cap(wait), timeout_s=budget(opts.search_timeout_s),
+                              tolerance=FORECAST_TOLERANCE)
         counters["searches"] += 1
         searched.add(wait)
         timings[f"search_{int(wait)}s"] = round(result.stats.seconds, 3)
@@ -361,6 +380,12 @@ def optimise_departure(
                 continue
             if not search_budget_left():
                 return
+            if math.isfinite(incumbent()) and forecast_bound(wait) >= incumbent():
+                counters["pruned"] += 1
+                searched.add(wait)
+                if known[wait].path is None:
+                    known[wait] = replace(known[wait], status="pruned")
+                continue
             search_at(wait)
 
     # 2-3. Coarse grid, screened by replaying the library (seeded with the baseline).

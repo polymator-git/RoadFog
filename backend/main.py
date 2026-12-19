@@ -1,15 +1,21 @@
 
 import os
 
+from typing import Any
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from models.spatial_interpolation import build_interpolated_grid
+from pydantic import AwareDatetime, BaseModel
+from services.graph_fog_scoring import score_road_graph, score_route
 from services.route_fog import build_route_fog_forecast
 from services.routing_api import fetch_routes
 
 from services.weather_api import fetch_weather
 from models.fog_estimator import estimate_fog_favourability
 from pathfinding.api import router as routing_router
+from pathfinding.environment import register_open_meteo
+from pathfinding.navigation import router as navigation_router
 from pathfinding.storage import load_env_file
 
 DEFAULT_CORS_ORIGINS = ("http://localhost:3000", "http://localhost:5173")
@@ -46,6 +52,8 @@ app.add_middleware(
 
 
 app.include_router(routing_router)
+app.include_router(navigation_router)
+register_open_meteo()
 
 
 @app.get("/")
@@ -206,3 +214,59 @@ async def get_route_fog(hours: int = Query(default=24, ge=1, le=48)):
             status_code=502,
             detail=f"Route fog estimation failed: {str(error)}",
         )
+
+
+class RoadGraphScoreRequest(BaseModel):
+    graph: dict[str, Any]
+    departure_time: AwareDatetime
+    vehicle_profile: dict[str, Any] | None = None
+    scoring_config: dict[str, Any] | None = None
+
+
+class RouteScoreRequest(BaseModel):
+    route: dict[str, Any]
+    departure_time: AwareDatetime
+    vehicle_profile: dict[str, Any] | None = None
+    scoring_config: dict[str, Any] | None = None
+
+
+@app.post("/api/score-road-graph")
+async def score_road_graph_endpoint(request: RoadGraphScoreRequest):
+    """Heuristic fog risk for every node and edge of a graph the client sends."""
+    try:
+        return await score_road_graph(request.graph, request.departure_time, request.vehicle_profile,
+                                      request.scoring_config)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Road graph scoring failed: {type(error).__name__}")
+
+
+@app.post("/api/score-route")
+async def score_route_endpoint(request: RouteScoreRequest):
+    """Heuristic fog risk along one ordered line of coordinates."""
+    try:
+        return await score_route(request.route, request.departure_time, request.vehicle_profile,
+                                 request.scoring_config)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Route scoring failed: {type(error).__name__}")
+
+
+@app.get("/api/predict-station/{station}")
+def predict_station_endpoint(station: str):
+    """Low visibility 30 minutes ahead at one METAR station (trained XGBoost model).
+
+    Not used for routing: it needs six hours of observations from a known
+    station, so it cannot score an arbitrary road or a later arrival time."""
+    from models.fog_predictor import ObservationsUnavailable, predict_station  # loads xgboost: only when asked
+
+    try:
+        return {"project": "FogRoute", **predict_station(station.upper())}
+    except ObservationsUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"Station prediction failed: {type(error).__name__}")

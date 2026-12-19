@@ -14,7 +14,7 @@ from .feasibility import FeasibilityPolicy
 from .forecast import ExposureEstimate, ExposureEvaluator
 from .graph import RoadGraph
 from .schemas import EdgeId, PathResult
-from .travel_time import TravelTimeProvider
+from .travel_time import TravelTimeProvider, seconds_between
 from .traversal import validate_path
 
 
@@ -78,7 +78,7 @@ def evaluate_route(
         b = path.destination.fraction if i == last else 1.0
         if b < a:
             raise ValueError(f"edge {edge_id}: destination lies before origin")
-        duration = travel_time.traversal_seconds(edge, start + timedelta(seconds=elapsed), b - a)
+        duration = seconds_between(travel_time, edge, start + timedelta(seconds=elapsed), a, b)
         if not math.isfinite(duration) or duration < 0 or (duration == 0 and b > a):
             raise ValueError(f"edge {edge_id}: invalid traversal time {duration}")
         entry = start + timedelta(seconds=elapsed)
@@ -97,6 +97,9 @@ def evaluate_route(
         warnings.append(f"{bases['class_default']} of {len(path.edges)} edges use default class speeds")
     if travel_time.source.startswith("free_flow"):
         warnings.append("estimated free-flow ETA; no live traffic")
+    elif travel_time.source.startswith("visibility_adjusted"):
+        warnings.append("ETA assumes slower driving where low visibility is forecast"
+                        " (uncalibrated speed factors); no live traffic")
     unknown = {s: n for s, n in statuses.items() if s != "ok"}
     if unknown:
         status = "outside_horizon" if "outside_horizon" in unknown else "unavailable"

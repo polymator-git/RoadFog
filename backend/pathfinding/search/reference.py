@@ -14,6 +14,7 @@ import networkx as nx
 from ..feasibility import FeasibilityPolicy
 from ..graph import RoadGraph
 from ..schemas import Snap
+from ..travel_time import seconds_between
 from .static import StaticCost
 
 SOURCE, SINK = "source", "sink"
@@ -110,7 +111,7 @@ def enumerate_routes(
         if goal is not None and goal.fraction >= begin:
             consider(edges, origin, goal)
         entry = departure + timedelta(seconds=elapsed)
-        end = elapsed + travel_time.traversal_seconds(edge, entry, 1.0 - begin)
+        end = elapsed + seconds_between(travel_time, edge, entry, begin, 1.0)
         if end > max_duration_s:
             return
         node = edge.id.v

@@ -1,0 +1,597 @@
+"""The fog forecast inside the routing engine: provider, travel times, search, API, navigation.
+
+No test here uses the network: ``forecast`` stands in for the Open-Meteo client.
+"""
+
+import asyncio
+import math
+import random
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from data_pipeline.satellite.insat import InsatJsonFixture
+from pathfinding import api, environment, navigation
+from pathfinding.costs import ObjectiveWeights, ReferenceScales
+from pathfinding.environment import (
+    EXPOSURE_FORMULAS, OpenMeteoPredictionProvider, combined_fog_seconds, forecast_exposure, visibility_fog_seconds)
+from pathfinding.evaluation import evaluate_route
+from pathfinding.forecast import FogPrediction, PredictionQuery
+from pathfinding.geo import edge_profile, point_at
+from pathfinding.prediction import PredictionExposureEvaluator, graph_cells, probability_seconds
+from pathfinding.schemas import Coordinate
+from pathfinding.search.context import SearchContext
+from pathfinding.search.forecast_bound import ForecastBound
+from pathfinding.search.reference import exhaustive_time_dependent
+from pathfinding.search.time_dependent import search_route
+from pathfinding.travel_time import VisibilityTravelTime, check_fifo
+from services import graph_fog_scoring, route_fog, weather_api
+from test_api import body, engine
+from test_static_search import random_graph
+from test_time_dependent import CAR, DEPART, FREE, random_point_on_grid
+
+NOW = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)  # the evening before DEPART
+
+
+def record(point, when, visibility_m, **weather):
+    return {"latitude": point["lat"], "longitude": point["lon"], "source": "Open-Meteo",
+            "valid_time": when.isoformat().replace("+00:00", "Z"),
+            "temperature_c": 12.0, "dewpoint_c": 4.0, "humidity_percent": 50.0, "wind_speed_kmh": 5.0,
+            "cloud_cover_percent": 0.0, "visibility_m": visibility_m, **weather}
+
+
+class Forecast:
+    """Stands in for ``fetch_forecast_for_coordinates``; ``visibility(lat, lon, when)``."""
+
+    def __init__(self, visibility=lambda lat, lon, when: 20_000.0):
+        self.visibility, self.calls, self.down, self.delay = visibility, [], False, 0.0
+
+    async def __call__(self, points, start, end):
+        self.calls.append((list(points), start, end))
+        await asyncio.sleep(self.delay)
+        if self.down:
+            raise httpx.ConnectError("down")
+        hours = int((end - start).total_seconds() // 3600) + 1
+        return [record(p, start + timedelta(hours=h), self.visibility(p["lat"], p["lon"], start + timedelta(hours=h)))
+                for p in points for h in range(hours)]
+
+
+@pytest.fixture
+def forecast(monkeypatch):
+    fake = Forecast()
+    monkeypatch.setattr(environment, "fetch_forecast_for_coordinates", fake)
+    return fake
+
+
+def provider(**options):
+    return OpenMeteoPredictionProvider(now=lambda: NOW, **options)
+
+
+def ask(p, when, lat=28.0, lon=77.0):
+    return p.predict_batch([PredictionQuery(lat, lon, when)])[0]
+
+
+class RandomVisibility:
+    """Visibility that differs per small cell and per minute: hard on any shortcut."""
+
+    source = "random-visibility"
+
+    def __init__(self, seed, unknown=0.0):
+        self.seed, self.unknown = seed, unknown
+
+    def prefetch(self, points, start, end):
+        pass
+
+    def predict_batch(self, queries):
+        out = []
+        for q in queries:
+            rng = random.Random(f"{self.seed} {q.lat:.6f} {q.lon:.6f} {q.time.timestamp():.0f}")
+            known = rng.random() >= self.unknown
+            out.append(FogPrediction(q.time, self.source, visibility_m=rng.choice([100, 400, 900, 1500, 4000, 20_000])
+                                     if known else None, status="ok" if known else "unavailable"))
+        return out
+
+
+def random_field(seed, graph=None, unknown=0.0):
+    field = PredictionExposureEvaluator(RandomVisibility(seed, unknown), exposure_of=visibility_fog_seconds,
+                                        units="test", cell_deg=0.004, slot_s=60.0, block_cells=1, block_slots=1,
+                                        linear=True)
+    if graph is not None:
+        field.prepare(graph, DEPART, DEPART + timedelta(hours=1))
+    return field
+
+
+# --- travel time ---
+
+@pytest.mark.parametrize("seed", range(6))
+def test_visibility_travel_time_is_exact_and_fifo(seed):
+    """Against small-step simulation of the same speed field, and never overtaking."""
+    graph = random_graph(seed, size=4)
+    travel = VisibilityTravelTime(FREE, random_field(seed, graph), spacing_m=100)
+    rng = random.Random(seed)
+    for edge in rng.sample(sorted(graph.edges.values(), key=lambda e: e.id), 5):
+        a, b = sorted((rng.random(), rng.random()))
+        entry = DEPART + timedelta(seconds=rng.uniform(0, 600))
+        speed = FREE.speed_kph(edge)[0] / 3.6
+        profile = edge_profile(edge.geometry)
+        pieces = math.ceil(edge.length_m / 100)
+        t, x, dt = 0.0, a * edge.length_m, 0.02
+        while x < b * edge.length_m:
+            k = min(int(x / edge.length_m * pieces), pieces - 1)
+            when = entry + timedelta(seconds=t)
+            cell = travel.field.cell_of(point_at(edge.geometry, profile, (k + 0.5) / pieces))
+            visibility = travel.field.visibility_in(cell, math.floor(when.timestamp() / 60))
+            x += speed * travel.speed_model.factor(visibility) * dt
+            t += dt
+        assert travel.seconds_between(edge, entry, a, b) == pytest.approx(t, abs=0.1 + 0.002 * t)
+        assert check_fifo(travel, edge, DEPART, DEPART + timedelta(minutes=12), timedelta(seconds=1.7)) is None
+        assert travel.min_seconds(edge) <= travel.traversal_seconds(edge, entry)
+
+
+# --- search correctness ---
+
+@pytest.mark.parametrize("unknown", [0.0, 0.1])
+@pytest.mark.parametrize("seed", range(12))
+def test_search_matches_the_exhaustive_oracle_with_visibility_speeds(seed, unknown):
+    graph = random_graph(seed, size=4)
+    rng = random.Random(500 + seed)
+    origin, destination = random_point_on_grid(rng), random_point_on_grid(rng)
+    field = random_field(seed, graph, unknown)
+    assert (field.exposure_floor >= 0) and field.coverage() == (DEPART, DEPART + timedelta(hours=1))
+    travel = VisibilityTravelTime(FREE, field, spacing_m=100)
+    context = SearchContext(graph, CAR, travel, field, DEPART, origin, destination, max_snap_m=600)
+    if not context.origin_tiers or not context.destination_tiers:
+        pytest.skip("no road near an endpoint")
+    unit = ReferenceScales(1.0, 1.0, 1.0)
+    for weights in (ObjectiveWeights(time=1.0), ObjectiveWeights(time=1.0, exposure=2.0)):
+        free = search_route(context, ObjectiveWeights(time=1.0), unit)
+        if free.path.status != "ok":
+            pytest.skip("not connected")
+        assert free.stats.mode == "fifo"
+        horizon = 1.4 * (free.arrival - DEPART).total_seconds() + 1
+        found = search_route(context, weights, unit, time_resolution_s=0, max_duration_s=horizon)
+        truth = exhaustive_time_dependent(graph, CAR, context.origin_tiers[0], context.destination_tiers[0], DEPART,
+                                          travel, field, weights, unit, max_duration_s=horizon)
+        if truth is None or found.path.status != "ok" or found.path.origin not in context.origin_tiers[0] \
+                or found.path.destination not in context.destination_tiers[0]:
+            continue
+        assert found.cost == pytest.approx(truth[0], rel=1e-9)
+        replay = evaluate_route(graph, found.path, DEPART, travel, field, policy=CAR)
+        assert replay.arrival == found.arrival and replay.valid
+
+
+def test_forecast_bounds_only_save_work():
+    """The same answer with the forecast-aware bound, the floor alone and neither, for ever more work."""
+    graph = random_graph(5003, size=13)
+    clearish = PredictionExposureEvaluator(RandomVisibility(1), units="test", cell_deg=0.004, slot_s=60.0,
+                                           exposure_of=lambda p, s: 0.3 * s + visibility_fog_seconds(p, s), linear=True)
+    clearish.prepare(graph, DEPART, DEPART + timedelta(hours=1))
+    assert clearish.exposure_floor == pytest.approx(0.3, rel=1e-6)
+    context = SearchContext(graph, CAR, FREE, clearish, DEPART, Coordinate(28.002, 77.002), Coordinate(28.055, 77.055),
+                            max_snap_m=600)
+    args = (ObjectiveWeights(time=1.0, exposure=1.0), ReferenceScales(1.0, 1.0, 1.0))
+    horizon = 1.3 * (search_route(context, ObjectiveWeights(time=1.0), args[1]).arrival - DEPART).total_seconds()
+
+    def run():
+        return search_route(context, *args, time_resolution_s=0, max_duration_s=horizon, max_labels_per_state=10**6)
+
+    forecast = run()
+    clearish.loaded = False
+    floor = run()
+    clearish.exposure_floor = 0.0
+    plain = run()
+    assert all(r.path.status == "ok" and r.stats.exact for r in (forecast, floor, plain))
+    assert forecast.cost == pytest.approx(plain.cost, rel=1e-12) == floor.cost
+    assert forecast.stats.expanded < floor.stats.expanded < plain.stats.expanded
+
+
+def test_tolerance_is_a_guarantee_and_is_reported():
+    for seed in range(8):
+        graph = random_graph(seed, size=7)
+        field = random_field(seed, graph)
+        context = SearchContext(graph, CAR, VisibilityTravelTime(FREE, field, spacing_m=100), field, DEPART,
+                                Coordinate(28.001, 77.001), Coordinate(28.028, 77.028), max_snap_m=600)
+        unit = ReferenceScales(1.0, 1.0, 1.0)
+        fastest = search_route(context, ObjectiveWeights(time=1.0), unit)
+        if fastest.path.status != "ok":
+            continue
+        options = dict(time_resolution_s=0, max_duration_s=1.3 * (fastest.arrival - DEPART).total_seconds())
+        weights = ObjectiveWeights(time=0.1, exposure=1.0)
+        loose = search_route(context, weights, unit, tolerance=0.1, **options)
+        best = search_route(context, weights, unit, **options)
+        assert best.cost - 1e-9 <= loose.cost <= 1.1 * best.cost + 1e-9
+        assert best.stats.exact and not loose.stats.exact
+        assert any("up to 10%" in w for w in loose.path.warnings)
+        capped = search_route(context, weights, unit, max_labels=3, **options)
+        assert capped.stats.truncated and capped.path.status == "ok"  # falls back to a route it knows
+
+
+@pytest.mark.parametrize("speeds", [True, False])
+@pytest.mark.parametrize("seed", range(6))
+def test_forecast_bound_is_admissible_along_real_routes(seed, speeds):
+    """From every node of a route, whenever it passes, the bound is below the cost still paid."""
+    graph = random_graph(seed, size=6)
+    field = random_field(seed, graph)
+    travel = VisibilityTravelTime(FREE, field, spacing_m=100) if speeds else FREE
+    context = SearchContext(graph, CAR, travel, field, DEPART, Coordinate(28.001, 77.001), Coordinate(28.024, 77.024),
+                            max_snap_m=600)
+    unit, checked = ReferenceScales(1.0, 1.0, 1.0), 0
+    origins, destinations = context.origin_tiers[0], context.destination_tiers[0]
+    fastest = search_route(context, ObjectiveWeights(time=1.0), unit)
+    if fastest.path.status != "ok":
+        pytest.skip("not connected")
+    horizon = 1.5 * (fastest.arrival - DEPART).total_seconds() + 60
+    rng = random.Random(seed)
+    for _ in range(6):
+        factors = {e: rng.uniform(1, 2) for e in graph.edges if rng.random() < 0.2}
+        weights = ObjectiveWeights(time=rng.uniform(0.01, 1), distance=rng.choice([0, 0.1]), exposure=rng.uniform(0.1, 3))
+        r = search_route(context, weights, unit, time_resolution_s=0, max_duration_s=horizon, edge_factors=factors)
+        if r.path.origin not in origins or r.path.destination not in destinations:
+            continue
+        bound = ForecastBound(context, origins, destinations, weights.time, weights.distance, weights.exposure,
+                              factors, horizon)
+        replay = evaluate_route(graph, r.path, DEPART, travel, field, policy=CAR)
+        costs = [factors.get(t.edge_id, 1.0) * (weights.time * t.duration_s + weights.distance * t.length_m
+                                                + weights.exposure * t.exposure.cost) for t in replay.traversals]
+        for k, t in enumerate(replay.traversals[:-1]):
+            rest = bound.remaining(t.edge_id.v, (t.exit_time - DEPART).total_seconds())
+            assert rest is not None and rest <= sum(costs[k + 1:]) + 1e-9
+            checked += 1
+    assert checked
+
+
+def test_prepared_cells_hold_every_point_of_every_road():
+    graph = random_graph(3, size=7)
+    cells = set(graph_cells(graph, 0.003))
+    for edge in graph.edges.values():
+        profile = edge_profile(edge.geometry)
+        for k in range(40):
+            p = point_at(edge.geometry, profile, (k + 0.5) / 40)
+            assert (math.floor(p.lat / 0.003), math.floor(p.lon / 0.003)) in cells
+
+
+# --- provider ---
+
+def test_forecast_hour_is_the_nearest_one_whatever_the_query_order(forecast):
+    forecast.visibility = lambda lat, lon, when: 1_000.0 * (1 + when.hour)
+    for order in ((29, 31), (31, 29)):
+        p = provider()
+        answers = {m: ask(p, NOW.replace(hour=3, minute=m)) for m in order}
+        assert answers[29].valid_time.hour == 3 and answers[29].visibility_m == 4_000
+        assert answers[31].valid_time.hour == 4 and answers[31].visibility_m == 5_000
+
+
+def test_heuristic_scores_never_pass_as_probabilities(forecast):
+    p = ask(provider(), NOW)
+    assert p.status == "ok" and p.probability is None and p.confidence is None and p.risk_score is not None
+    assert probability_seconds(p, 60.0) is None
+
+
+def test_clear_air_has_no_fog_exposure_under_the_default_index(forecast):
+    p = ask(provider(), NOW)
+    assert visibility_fog_seconds(p, 100.0) == 0.0
+    assert combined_fog_seconds(p, 100.0) > 5.0  # why "combined" is not the default
+    assert all("fog-seconds" in units for _, units in EXPOSURE_FORMULAS.values())  # the frontend's fixed 0-1 scale
+
+
+def test_one_download_serves_concurrent_requests(forecast):
+    forecast.delay = 0.05
+    p, answers = provider(), []
+    points = [Coordinate(28 + 0.1 * i, 77.0) for i in range(5)]
+
+    def request():
+        p.prefetch(points, NOW, NOW + timedelta(hours=30))
+        answers.append(p.predict_batch([PredictionQuery(q.lat, q.lon, NOW + timedelta(hours=5)) for q in points]))
+
+    threads = [threading.Thread(target=request) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(forecast.calls) == 1 and len(answers) == 8
+    assert all(a.status == "ok" for batch in answers for a in batch)
+
+
+def test_outage_is_unknown_and_not_retried_by_every_request(forecast):
+    forecast.down = True
+    p = provider(retry_s=0.2)
+    assert ask(p, NOW).status == ask(p, NOW).status == "unavailable"
+    assert len(forecast.calls) == 1
+    forecast.down = False
+    time.sleep(0.25)
+    assert ask(p, NOW).status == "ok"
+
+
+def test_a_recent_forecast_survives_an_outage_but_an_old_one_does_not(forecast, monkeypatch):
+    p = provider(ttl_s=0.0, retry_s=0.0)  # every query asks again
+    assert ask(p, NOW).status == "ok"
+    forecast.down = True
+    assert ask(p, NOW).status == "ok"
+    monkeypatch.setattr(environment, "MAX_STALE_S", 0.0)
+    assert ask(p, NOW).status == "unavailable"
+
+
+def test_missing_or_invalid_visibility_is_unknown_exposure(forecast):
+    for bad in (None, -5.0, math.nan):
+        forecast.visibility = lambda lat, lon, when: bad
+        assert visibility_fog_seconds(ask(provider(), NOW), 60.0) is None
+
+
+def test_a_hung_service_is_cut_off(forecast):
+    forecast.delay = 5.0
+    began = time.monotonic()
+    assert ask(provider(timeout_s=0.1), NOW).status == "unavailable"
+    assert time.monotonic() - began < 2
+
+
+def satellite(when):
+    return InsatJsonFixture({"valid_time": when.isoformat(), "pixels": [{"lat": 28.05, "lon": 77.05, "fog_flag": 1}]})
+
+
+def test_satellite_evidence_only_touches_its_own_hour_and_place(forecast):
+    plain, seen = provider(), provider(satellite_provider=satellite(NOW))
+    assert ask(seen, NOW).risk_score > ask(plain, NOW).risk_score
+    assert ask(seen, NOW).satellite_features["fog_flag"] == 1
+    later = NOW + timedelta(hours=3)
+    assert ask(seen, later).risk_score == ask(plain, later).risk_score and ask(seen, later).satellite_features is None
+    assert ask(seen, NOW, lat=29.0).risk_score == ask(plain, NOW, lat=29.0).risk_score
+
+
+def test_a_satellite_fixture_makes_the_whole_forecast_synthetic(forecast):
+    assert not api.is_synthetic(forecast_exposure(provider()))
+    assert api.is_synthetic(forecast_exposure(provider(satellite_provider=satellite(NOW))))
+
+
+# --- weather client ---
+
+class Client:
+    """Stands in for ``httpx.AsyncClient``."""
+
+    def __init__(self, status=200):
+        self.status, self.requests = status, []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def get(self, url, params):
+        self.requests.append(params)
+        answers = [{"latitude": 0, "longitude": 0,
+                    "hourly": {"time": [params["start_date"] + "T00:00"], "visibility": [float(lat)]}}
+                   for lat in params["latitude"].split(",")]
+        return httpx.Response(self.status, json=answers if len(answers) > 1 else answers[0],
+                              request=httpx.Request("GET", url))
+
+
+def fetch(monkeypatch, points, start, end, client):
+    weather_api._FORECAST_CACHE.clear()
+    monkeypatch.setattr(weather_api.httpx, "AsyncClient", lambda **options: client)
+    try:
+        return asyncio.run(weather_api.fetch_forecast_for_coordinates(points, start, end))
+    finally:
+        weather_api._FORECAST_CACHE.clear()
+
+
+def test_weather_client_splits_dedupes_and_asks_for_the_days_needed(monkeypatch):
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    points = [{"lat": 20 + i / 100, "lon": 77.0} for i in range(230)]
+    c = Client()
+    start = today + timedelta(days=4)  # the old day count, from the interval's length, stopped before this
+    records = fetch(monkeypatch, points + points[:50], start, start + timedelta(hours=3), c)
+    assert [len(r["latitude"].split(",")) for r in c.requests] == [100, 100, 30]
+    assert c.requests[0]["end_date"] == start.date().isoformat()
+    assert all(r["visibility_m"] == pytest.approx(r["latitude"]) for r in records)  # answers stay with their points
+    assert fetch(monkeypatch, points[:1], today + timedelta(days=40), today + timedelta(days=41), Client()) == []
+
+
+def test_weather_client_does_not_hammer_a_refused_request(monkeypatch):
+    c = Client(status=429)
+    with pytest.raises(httpx.HTTPStatusError):
+        fetch(monkeypatch, [{"lat": 28, "lon": 77}], NOW, NOW, c)
+    assert len(c.requests) == 1
+
+
+def test_graph_scoring_refuses_graphs_that_would_burn_the_quota(monkeypatch):
+    monkeypatch.setattr(graph_fog_scoring, "MAX_FORECAST_POINTS", 3)
+    with pytest.raises(ValueError, match="forecast points"):
+        asyncio.run(graph_fog_scoring.score_route({"coordinates": [[77.0, 28.0], [77.2, 28.2]]}, NOW))
+
+
+def test_route_fog_builds_edges():
+    points = [{"latitude": 28.0, "longitude": 77.0}, {"latitude": 28.1, "longitude": 77.0}]
+    scored = [{"point_index": i, "combined_road_risk_score": 40.0, "predicted_visibility_m": 900.0,
+               "risk_category": "MODERATE"} for i in range(2)]
+    edge, = route_fog.build_edge_forecast({"sampled_points": points}, scored)
+    assert edge["length_m"] == pytest.approx(11_119, abs=5) and edge["combined_edge_risk_score"] == 40.0
+
+
+# --- API ---
+
+@pytest.fixture
+def open_meteo(forecast, monkeypatch):
+    """The model as ``main`` registers it, on the in-memory road network."""
+    monkeypatch.setattr(api, "EXPOSURE_MODELS", dict(api.EXPOSURE_MODELS))
+    monkeypatch.setattr(api, "TRAVEL_TIME_HOOKS", dict(api.TRAVEL_TIME_HOOKS))
+    monkeypatch.setattr(environment, "satellite_from_env", lambda: None)
+    registered = environment.register_open_meteo()
+    monkeypatch.setattr(registered, "_now", lambda: NOW)
+    return forecast
+
+
+def request_body(**extra):
+    b = body()
+    b["exposure"] = {"model": "open_meteo"}
+    b["options"] = {**b.get("options", {}), "include_segments": True, "include_geometry": True}
+    return {**b, **extra}
+
+
+def http(roads=None):
+    import main
+    e, _ = engine(roads)
+    main.app.dependency_overrides[api.get_engine] = lambda: e
+    return TestClient(main.app)
+
+
+@pytest.fixture(autouse=True)
+def clean_app():
+    yield
+    import main
+    main.app.dependency_overrides.clear()
+    navigation._sessions.clear()
+
+
+def test_open_meteo_plan_end_to_end(open_meteo):
+    open_meteo.visibility = lambda lat, lon, when: 300.0
+    r = http().post("/api/v1/optimize-route", json=request_body()).json()
+    assert r["status"] == "ok" and r["recommended"]
+    assert r["synthetic_exposure"] is False and not any("SYNTHETIC" in w for w in r["warnings"])
+    assert r["provenance"]["exposure"] == {"model": "open_meteo", "source": "prediction:open-meteo",
+                                           "units": "heuristic fog-seconds (visibility index)", "synthetic": False,
+                                           "calibrated_probability": False}
+    assert r["provenance"]["travel_time"] == "visibility_adjusted_free_flow"
+    assert "reduced by uncalibrated factors" in r["disclaimer"]
+    assert len(open_meteo.calls) == 1  # one download for the whole corridor, none per road
+    route = r["routes"][0]
+    assert route["exposure"]["value"] == pytest.approx(0.975 * route["drive_s"], rel=1e-2)
+    assert route["fog_summary"] == {"minimum_visibility_m": 300, "high_or_severe_segments": route["edges"],
+                                    "unknown_segments": 0, "overall_severity": "SEVERE"}
+    for s in route["segments"]:
+        assert s["severity"] == "SEVERE" and s["data_source"] == "open-meteo"
+        # The forecast hour is the one nearest to when the vehicle is there.
+        assert abs(datetime.fromisoformat(s["data_valid_time"]) - datetime.fromisoformat(s["entry"])) <= timedelta(minutes=31)
+
+    open_meteo.visibility = lambda lat, lon, when: 20_000.0
+    environment.register_open_meteo()._now = lambda: NOW
+    clear = http().post("/api/v1/optimize-route", json=request_body()).json()
+    assert clear["routes"][0]["exposure"]["value"] == 0
+    fastest = next(x for x in r["routes"] if "fastest" in x["roles"])
+    assert fastest["drive_s"] == pytest.approx(clear["routes"][0]["drive_s"] / 0.40, rel=1e-3)
+
+
+def test_default_time_bucket_follows_the_forecast_unless_the_client_sets_one(open_meteo, monkeypatch):
+    seen = []
+    e, _ = engine()
+    plan = e.plan
+    monkeypatch.setattr(e, "plan", lambda request, *a, **k: (seen.append(request.time_resolution_s), plan(request, *a, **k))[1])
+    for model, options in (("open_meteo", {}), ("open_meteo", {"time_resolution_s": 60}), ("synthetic", {})):
+        b = {**body(), "exposure": {"model": model}, "options": options}
+        assert api.optimize(api.OptimizeRouteRequest.model_validate(b), e)["status"] == "ok"
+    assert seen == [300.0, 60.0, 60.0]
+
+
+def test_outage_gives_an_unranked_route_not_a_clear_one(open_meteo):
+    open_meteo.down = True
+    r = http().post("/api/v1/optimize-route", json=request_body()).json()
+    assert r["status"] == "ok" and r["recommended"] is None and len(open_meteo.calls) == 1
+    assert r["routes"][0]["exposure"]["value"] is None and r["routes"][0]["exposure"]["status"] != "ok"
+    assert r["routes"][0]["fog_summary"]["overall_severity"] == "UNKNOWN"
+    assert all(s["severity"] == "UNKNOWN" for s in r["routes"][0]["segments"])
+
+
+def test_departure_beyond_the_forecast_is_not_scored(open_meteo):
+    late = (NOW + timedelta(days=20)).isoformat()
+    r = http().post("/api/v1/optimize-route", json=request_body(departure_time=late)).json()
+    assert r["recommended"] is None and r["routes"][0]["exposure"]["status"] == "outside_horizon"
+    assert open_meteo.calls == []
+
+
+def test_departure_window_waits_for_forecast_fog_to_clear(open_meteo):
+    clears = DEPART.replace(minute=0) + timedelta(hours=2)  # 02:00 hour is clear, so from 01:30
+    open_meteo.visibility = lambda lat, lon, when: 100.0 if when < clears else 20_000.0
+    b = request_body(latest_departure=(DEPART + timedelta(hours=3)).isoformat())
+    b["preferences"] = {**b.get("preferences", {}), "wait_weight": 0.0, "exposure_weight": 1.0}
+    r = http().post("/api/v1/optimize-route", json=b).json()
+    assert r["status"] == "ok" and len(open_meteo.calls) == 1
+    best, now = r["departure_optimisation"]["best"], r["departure_optimisation"]["leave_now"]
+    assert best["exposure"] == 0 < now["exposure"] and best["drive_s"] < now["drive_s"]
+    assert datetime.fromisoformat(best["departure"]) >= clears - timedelta(minutes=30)
+
+
+def test_synthetic_responses_keep_free_flow_times(open_meteo):
+    """The frontend replays synthetic scenarios at other departures, assuming fixed drive times."""
+    b = body()
+    r = http().post("/api/v1/optimize-route", json=b).json()
+    assert r["synthetic_exposure"] is True and open_meteo.calls == []
+    assert r["provenance"]["travel_time"] == "free_flow_estimate" and "fog_summary" not in r["routes"][0]
+    assert r["disclaimer"] == api.DISCLAIMER
+
+
+def test_concurrent_open_meteo_requests_agree(open_meteo):
+    open_meteo.delay = 0.05
+    open_meteo.visibility = lambda lat, lon, when: 300.0 if when.hour % 2 else 3_000.0
+    c, answers = http(), []
+    threads = [threading.Thread(target=lambda: answers.append(
+        c.post("/api/v1/optimize-route", json=request_body()).json())) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(answers) == 6 and len(open_meteo.calls) == 1
+    assert all(a["routes"] == answers[0]["routes"] for a in answers)
+
+
+def test_status_lists_the_model_as_real():
+    status = http().get("/api/v1/routing/status").json()
+    assert "open_meteo" in status["exposure_models"] and "open_meteo" not in status["synthetic_exposure_models"]
+    assert status["default_exposure_model"] == "synthetic" and status["algorithms"] == ["time_dependent_astar"]
+
+
+def test_station_model_without_observations_says_so_without_paths(monkeypatch, tmp_path):
+    monkeypatch.setenv("FOGROUTE_METAR_CSV", str(tmp_path / "missing.csv"))
+    r = http().get("/api/predict-station/vidp")
+    assert r.status_code == 503 and str(tmp_path) not in r.text and "/home" not in r.text
+
+
+# --- navigation ---
+
+def start_trip(c):
+    b = body()
+    b["options"]["include_geometry"] = False  # navigation asks for it itself
+    started = c.post("/api/v1/navigation/start", json={"route": b, "simulated": True})
+    assert started.status_code == 200, started.text
+    return started.json()
+
+
+def report(c, session, point, after_s=1, **extra):
+    stamp = (datetime.now(timezone.utc) + timedelta(seconds=after_s)).isoformat()
+    return c.post(f"/api/v1/navigation/{session['session_id']}/location",
+                  json={"lat": point[0], "lon": point[1], "timestamp": stamp, **extra}).json()
+
+
+def test_navigation_replans_when_off_the_road_or_stale_but_not_for_driving_along():
+    c = http()
+    trip = start_trip(c)
+    line = trip["route"]["routes"][0]["geometry"]
+    assert trip["warning"] == "SIMULATED LOCATION"
+    last = len(line) // 2
+    along = report(c, trip, line[last], 1)
+    assert (along["rerouted"], along["reason"]) == (False, "refresh_interval_not_reached")
+    aside = (line[last][0] + 0.004, line[last][1])
+    assert report(c, trip, aside, 2)["reason"] == "refresh_interval_not_reached"  # planned a moment ago
+    assert report(c, trip, aside, 30)["reason"] == "replan_failed: no_route"      # tried: that spot has no road on
+    assert report(c, trip, aside, 31)["reason"] == "refresh_interval_not_reached"
+    due = report(c, trip, line[0], navigation.REFRESH_S + 35)
+    assert due["rerouted"] and due["reason"] == "forecast_refresh"
+    assert report(c, trip, line[0], 3)["reason"] == "out_of_order_position"
+    assert c.get(f"/api/v1/navigation/{trip['session_id']}").json()["updates"] >= 1
+
+
+def test_a_failed_replan_keeps_the_last_good_plan():
+    c = http()
+    trip = start_trip(c)
+    lost = report(c, trip, (28.09, 77.09), 30)
+    assert not lost["rerouted"] and lost["reason"].startswith("replan_failed")
+    assert lost["remaining_route"] == trip["route"]
+
+
+def test_navigation_sessions_are_bounded_and_expire(monkeypatch):
+    c = http()
+    monkeypatch.setattr(navigation, "MAX_SESSIONS", 1)
+    trip = start_trip(c)
+    full = c.post("/api/v1/navigation/start", json={"route": body()})
+    assert full.status_code == 503 and full.json()["detail"]["code"] == "navigation_full"
+    monkeypatch.setattr(navigation, "IDLE_S", -1.0)
+    assert c.get(f"/api/v1/navigation/{trip['session_id']}").status_code == 404
+    start_trip(c)  # the expired session made room

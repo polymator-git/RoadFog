@@ -38,8 +38,14 @@ from .evaluation import RouteEvaluation, evaluate_route
 from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
 from .search.multiobjective import pareto_routes
+from .search.forecast_bound import applies
 from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
 
+# Limits that only act when a real forecast is loaded (see ``search_route``).
+# Light haze nearly everywhere makes thousands of routes almost equal; without
+# these a 250 km trip spends minutes ranking differences of a percent or two.
+FORECAST_TOLERANCE = {"balanced": 0.01, "lowest_exposure": 0.05, "alternative": 0.10}
+FORECAST_MAX_LABELS = 150_000
 TIE_BREAK = 1e-3  # weight of time in the shortest and lowest-exposure searches
 ROLE_ORDER = ("fastest", "lowest_exposure", "balanced", "shortest", "alternative", "pareto")
 
@@ -192,6 +198,11 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
     horizon = max(prefs.detour.limit_s(base), 1.0)  # a trip whose ends snap together still gets a horizon
     warnings.update(fastest.path.warnings)
 
+    def limits(role: str) -> dict:
+        if not applies(context):
+            return {}
+        return {"tolerance": FORECAST_TOLERANCE.get(role, 0.0), "max_labels": FORECAST_MAX_LABELS}
+
     raw: list[tuple[str, object]] = [("fastest", fastest)]
     profiles = [
         ("lowest_exposure", ObjectiveWeights(time=TIE_BREAK, exposure=1.0)),
@@ -213,7 +224,7 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
             timings["lowest_exposure_s"] = 0.0
             continue
         result = search_route(context, weights, scales, time_resolution_s=prefs.time_resolution_s,
-                              max_duration_s=horizon, timeout_s=budget())
+                              max_duration_s=horizon, timeout_s=budget(), **limits(role))
         timings[f"{role}_s"] = round(result.stats.seconds, 3)
         done[role] = result
     raw.extend((role, done[role]) for role, _ in profiles)
@@ -230,7 +241,7 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
         factors = {e: 1.0 + prefs.penalty for e in used}
         result = search_route(context, prefs.weights, scales, time_resolution_s=prefs.time_resolution_s,
                               max_duration_s=horizon, timeout_s=budget(prefs.extra_timeout_s),
-                              edge_factors=factors)
+                              edge_factors=factors, **limits("alternative"))
         timings[f"alternative_{k + 1}_s"] = round(result.stats.seconds, 3)
         raw.append(("alternative", result))
         if result.path.status == "ok":

@@ -38,7 +38,9 @@ class FogPrediction:
     valid_time: datetime
     source: str
     probability: float | None = None  # only once calibrated
+    risk_score: float | None = None  # heuristic index 0..100; never a probability
     visibility_m: float | None = None
+    satellite_features: dict | None = None  # satellite evidence behind risk_score, if any
     status: str = "ok"
     confidence: float | None = None
     coverage: str | None = None
@@ -47,6 +49,10 @@ class FogPrediction:
         _require_aware(self.valid_time)
         if self.probability is not None and not 0 <= self.probability <= 1:
             raise ValueError("probability must be within [0, 1]")
+        if self.risk_score is not None and not 0 <= self.risk_score <= 100:
+            raise ValueError("risk_score must be within [0, 100]")
+        if self.visibility_m is not None and not 0 <= self.visibility_m < math.inf:
+            raise ValueError("visibility_m must be finite and nonnegative")
 
 
 class FogPredictionProvider(Protocol):
@@ -86,6 +92,12 @@ class ExposureEvaluator(Protocol):
         the period the forecast is valid for (aware datetimes); ``None``
         means unbounded. Departure optimisation never recommends a trip
         outside it.
+    ``prepare(graph, start, end)``
+        called once per loaded corridor, before any search: load every
+        forecast the searches may need, so that none waits on the network;
+    ``exposure_floor`` (float)
+        a rate no known traversal can beat: cost >= floor x seconds. Searches
+        use it to tighten their lower bounds; 0 (the default) is always valid.
     """
 
     source: str

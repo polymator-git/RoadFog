@@ -17,7 +17,8 @@ searches over the same graph. A ``SearchContext`` does that work once:
 - per-edge free-flow speeds, so durations skip re-parsing OSM tags;
 - for penalised searches, a lower bound that includes the penalties
   (``weighted_bound``); and ``for_departure`` clones sharing all of the
-  above across departure times.
+  above across departure times. Bounds that know a loaded forecast are
+  built per search, in ``forecast_bound``.
 
 Everything here is pure memoisation: results are identical with or without it.
 """
@@ -34,7 +35,7 @@ from ..feasibility import FeasibilityPolicy
 from ..forecast import ExposureEstimate, ExposureEvaluator
 from ..graph import RoadGraph
 from ..schemas import Coordinate, RoadEdge, Snap
-from ..travel_time import FreeFlowTravelTime, TravelTimeProvider
+from ..travel_time import FreeFlowTravelTime, TravelTimeProvider, seconds_between
 from ..traversal import snap_tiers
 from .static import FeasibleView
 
@@ -124,6 +125,8 @@ class SearchContext:
         self._view: TimedFeasibility | None = None
         self._reverse: dict[int, list] | None = None
         self._bounds: dict[tuple, tuple[dict, dict]] = {}
+        self.forecast_windows: dict = {}  # see forecast_bound; holds for this departure only
+        self.known_paths: dict = {}  # edges -> route some search returned, at any departure
         self._exposure: dict[tuple, float | None] = {}
         self._exposure_limit = exposure_cache_limit
         self.dead_pairs: set[tuple[int, int]] = set()  # snap tier pairs proven unreachable
@@ -149,7 +152,7 @@ class SearchContext:
         other = copy.copy(self)  # shallow: the caches below stay shared objects
         other.start = departure.astimezone(timezone.utc)
         other.stats = ContextStats()
-        other._exposure = {}
+        other._exposure, other.forecast_windows = {}, {}
         if self.timed_closures:
             other._trapped = {}  # tiers are re-snapped below
             other.origin_tiers = snap_tiers(self.graph, self.policy, self.origin, self._max_snap_m, other.start)
@@ -234,6 +237,21 @@ class SearchContext:
     def exposure_time_invariant(self) -> bool:
         return bool(getattr(self.exposure, "time_invariant", False))
 
+    @property
+    def travel_time_fifo(self) -> bool:
+        """Entering any road later never means leaving it earlier."""
+        return self.travel_time_invariant or bool(getattr(self.travel_time, "fifo", False))
+
+    @property
+    def exposure_floor(self) -> float:
+        """Least exposure per second of driving on any road with a known forecast."""
+        return max(0.0, float(getattr(self.exposure, "exposure_floor", 0.0) or 0.0))
+
+    def remember(self, path) -> None:
+        """Keep a found route as one that later searches have to beat."""
+        if len(self.known_paths) < 16:
+            self.known_paths.setdefault(path.edges, path)
+
     def at(self, seconds: float) -> datetime:
         return self.start + timedelta(seconds=seconds)
 
@@ -253,7 +271,7 @@ class SearchContext:
                 v = speeds[edge.id] = self.travel_time.speed_kph(edge)[0] / 3.6
             seconds = (b - a) * edge.length_m / v
         else:
-            seconds = self.travel_time.traversal_seconds(edge, self.at(t), b - a)
+            seconds = seconds_between(self.travel_time, edge, self.at(t), a, b)
         if not math.isfinite(seconds) or seconds < 0 or (seconds == 0 and b > a):
             raise ValueError(f"edge {edge.id}: invalid traversal time {seconds}")
         return seconds
@@ -279,6 +297,9 @@ class SearchContext:
     def _fastest_seconds(self, edge: RoadEdge) -> float:
         if self.travel_time_invariant:
             return self.travel_time.traversal_seconds(edge, self.start, 1.0)
+        fastest = getattr(self.travel_time, "min_seconds", None)
+        if fastest is not None:  # a per-edge bound is far tighter than the global ceiling
+            return fastest(edge)
         return edge.length_m / self.travel_time.max_speed_mps
 
     def _reverse_adjacency(self) -> dict:

@@ -10,6 +10,9 @@ Exposure models are pluggable by name (``register_exposure_model``). Built in:
                    batched ``PredictionExposureEvaluator``, exercising the path
                    a real forecast provider will take.
 
+``main.py`` adds ``open_meteo`` (see ``environment``): a real weather forecast,
+scored with heuristic fog indices.
+
 Every response says which model produced exposure and whether it is
 synthetic: at the top level (``synthetic_exposure``), on each route's
 exposure and in the warnings. Synthetic-ness is read from the evaluator
@@ -33,6 +36,7 @@ import math
 import os
 import threading
 from pathlib import Path
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -41,20 +45,25 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
+from .algorithms import ALGORITHM_REGISTRY
 from .corridor import CoverageError, GraphTooLargeError
 from .costs import DetourBounds, ObjectiveWeights
 from .forecast import ExposureEvaluator, FogZone, SyntheticFogExposure
 from .optimizer import PlanCancelled, RouteRequest, RoutingEngine, RoutePlan
+from .geo import edge_profile, point_at
 from .prediction import MockFogProvider, PredictionExposureEvaluator
 from .schemas import Closure, Coordinate, VehicleProfile
 from .storage import StorageUnavailableError
 from .traversal import route_geometry
 
 API_VERSION = "1"
-ENGINE_VERSION = "fogroute-pathfinding/0.7"
+ENGINE_VERSION = "fogroute-pathfinding/0.8"
 DISCLAIMER = ("Advisory comparison of predicted fog exposure. Exposure is an uncalibrated score, not a "
               "probability of fog or of an accident; no route is guaranteed safe. ETAs are free-flow "
               "estimates without live traffic or closures.")
+SLOWED_DISCLAIMER = DISCLAIMER.replace(
+    "ETAs are free-flow estimates", "ETAs assume free-flow speeds, reduced by uncalibrated factors where low "
+    "visibility is forecast,")
 GRACE_S = 10.0
 PREWARM_TIMEOUT_S = 120.0
 MAX_CONCURRENT = int(os.environ.get("FOGROUTE_MAX_CONCURRENT_PLANS", "2"))
@@ -129,7 +138,8 @@ class OptionsIn(BaseModel):
     alternatives: int = Field(default=2, ge=0, le=5, description="extra diverse routes beyond the fixed roles")
     pareto: bool = False
     time_budget_s: float = Field(default=30.0, ge=1, le=120)
-    time_resolution_s: float = Field(default=60.0, ge=0, le=900)
+    time_resolution_s: float = Field(default=60.0, ge=0, le=900, description="arrival-time bucket of the search;"
+                                     " when omitted, a model with a coarse forecast may use a wider one")
     departure_step_minutes: float = Field(default=30.0, ge=5, le=180)
     departure_refine_minutes: float = Field(default=5.0, ge=1, le=60)
     max_departure_searches: int = Field(default=6, ge=0, le=20)
@@ -149,6 +159,8 @@ class OptimizeRouteRequest(BaseModel):
     closures: list[ClosureIn] = Field(default_factory=list, max_length=50)
     exposure: ExposureSpec = Field(default_factory=ExposureSpec)
     options: OptionsIn = Field(default_factory=OptionsIn)
+    algorithm: Literal["time_dependent_astar", "time_dependent", "astar"] = Field(
+        default="time_dependent_astar", description="one algorithm serves requests; the other names are aliases")
 
     @field_validator("timezone")
     @classmethod
@@ -206,13 +218,23 @@ EXPOSURE_MODELS: dict[str, tuple[ExposureFactory, bool]] = {
     "mock_provider": (_mock_provider, True),
 }
 
+# Travel-time hooks of exposure models that also change speeds: (base, exposure) -> provider.
+TRAVEL_TIME_HOOKS: dict[str, Callable] = {}
 
-def register_exposure_model(name: str, factory: ExposureFactory, *, synthetic: bool = False) -> None:
+
+def register_exposure_model(name: str, factory: ExposureFactory, *, synthetic: bool = False,
+                            travel_time: Callable | None = None) -> None:
     """Make an exposure model selectable by ``exposure.model`` (e.g. the fog team's).
 
     ``synthetic=False`` is a claim that the model is a real forecast; an
-    evaluator or provider marked ``synthetic`` is flagged regardless."""
+    evaluator or provider marked ``synthetic`` is flagged regardless.
+    ``travel_time(base, exposure)`` may wrap the region's travel times, for
+    models whose forecast also slows traffic; by default speeds are free flow."""
     EXPOSURE_MODELS[name] = (factory, synthetic)
+    if travel_time is None:
+        TRAVEL_TIME_HOOKS.pop(name, None)
+    else:
+        TRAVEL_TIME_HOOKS[name] = travel_time
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -367,7 +389,59 @@ def _round(x, digits=1):
     return None if x is None or (isinstance(x, float) and not math.isfinite(x)) else round(x, digits)
 
 
-def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_segments, base, synthetic):
+# Visibility bands for display. 1,000 m is the meteorological limit of fog; the
+# others are policy choices, not accident risks.
+BANDS = ("CLEAR", "UNKNOWN", "MODERATE", "HIGH", "SEVERE")  # in order of concern
+
+
+def visibility_band(visibility_m: float | None) -> str:
+    if visibility_m is None:
+        return "UNKNOWN"
+    if visibility_m < 500:
+        return "SEVERE"
+    if visibility_m < 1_000:
+        return "HIGH"
+    return "MODERATE" if visibility_m < 2_000 else "CLEAR"
+
+
+def _forecasts(plan: RoutePlan, evaluation, exposure, zone) -> list[dict] | None:
+    """Per traversal, the point forecast at its middle when the vehicle is there;
+    ``None`` for models without point forecasts (``synthetic``)."""
+    lookup = getattr(exposure, "prediction", None)
+    if lookup is None:
+        return None
+    covered = exposure.coverage()
+    out = []
+    for t in evaluation.traversals:
+        edge = plan.graph.edges[t.edge_id]
+        middle = t.entry_time + (t.exit_time - t.entry_time) / 2
+        p = None
+        if covered is None or covered[0] <= middle <= covered[1]:
+            p = lookup(point_at(edge.geometry, edge_profile(edge.geometry), (t.start_fraction + t.end_fraction) / 2),
+                       middle)
+        if p is None or p.status != "ok":
+            p = None
+        out.append({
+            "effective_speed_kmh": _round(3.6 * t.length_m / t.duration_s, 1) if t.duration_s else None,
+            "predicted_visibility_m": _round(p.visibility_m, 0) if p else None,
+            "fog_score": _round(p.risk_score, 1) if p else None,
+            "severity": visibility_band(p.visibility_m if p else None),
+            "data_source": p.source if p else None,
+            "data_valid_time": _iso(p.valid_time, zone) if p else None,
+        })
+    return out
+
+
+def _fog_summary(forecasts: list[dict]) -> dict:
+    visible = [f["predicted_visibility_m"] for f in forecasts if f["predicted_visibility_m"] is not None]
+    bands = [f["severity"] for f in forecasts]
+    return {"minimum_visibility_m": min(visible, default=None),
+            "high_or_severe_segments": sum(b in ("HIGH", "SEVERE") for b in bands),
+            "unknown_segments": bands.count("UNKNOWN"),
+            "overall_severity": max(bands, key=BANDS.index, default="UNKNOWN")}
+
+
+def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_segments, base, synthetic, exposure):
     cand = scored.candidate
     ev, m = cand.evaluation, cand.metrics
     out = {
@@ -398,6 +472,9 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
             "exposure_change": _round(change, 2),
             "exposure_change_ratio": _round(change / bm.exposure, 3) if change is not None and bm.exposure else None,
         }
+    forecasts = _forecasts(plan, ev, exposure, zone)
+    if forecasts is not None:
+        out["fog_summary"] = _fog_summary(forecasts)
     offsets: list[int] = []
     if include_geometry or include_segments:
         line = route_geometry(plan.graph, cand.path, offsets)
@@ -405,7 +482,7 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
             out["geometry"] = [[round(p.lat, 6), round(p.lon, 6)] for p in line]
     if include_segments:
         segments = []
-        for t, start_index in zip(ev.traversals, offsets):
+        for k, (t, start_index) in enumerate(zip(ev.traversals, offsets)):
             edge = plan.graph.edges[t.edge_id]
             segments.append({
                 "edge": list(t.edge_id), "way_ids": list(edge.way_ids), "road_class": edge.road_class,
@@ -413,6 +490,7 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
                 "length_m": _round(t.length_m), "duration_s": _round(t.duration_s, 2),
                 "exposure": _round(t.exposure.cost, 3), "exposure_status": t.exposure.status,
                 "geometry_start": start_index,
+                **(forecasts[k] if forecasts is not None else {}),
             })
         out["segments"] = segments
     return out
@@ -448,12 +526,13 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
     base = next((r for r in plan.routes if "fastest" in r.roles), None)
     for i, scored in enumerate(plan.routes):
         routes.append(_route_json(i, scored, plan, zone, opts.include_geometry, opts.include_segments,
-                                  base if scored is not base else None, synthetic))
+                                  base if scored is not base else None, synthetic, exposure))
     chosen = [r for r, s in zip(routes, plan.routes) if "leave_now" not in s.roles]
     rankable = [r for r in chosen if r["objective"]["rankable"]]
     recommended = min(rankable, key=lambda r: r["objective"]["value"])["id"] if rankable else None
     graph_meta = plan.graph.metadata if plan.graph is not None else {}
     alternatives = plan.alternatives
+    travel_time = plan.routes[0].candidate.evaluation.travel_time_source if plan.routes else None
     return {
         "api_version": API_VERSION,
         "status": plan.status,
@@ -470,16 +549,17 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
         "horizon_s": _round(alternatives.horizon_s) if alternatives else None,
         "provenance": {
             "engine": ENGINE_VERSION,
+            "algorithm": ALGORITHM_REGISTRY.resolve(request.algorithm).name,
             "graph": {k: graph_meta.get(k) for k in ("source", "region", "osm_timestamp", "built_at")},
             "corridor": plan.graph_info.get("corridor"),
-            "travel_time": "free_flow_estimate",
+            "travel_time": travel_time or "free_flow_estimate",
             "exposure": {"model": model, "source": exposure.source, "units": exposure.units,
-                         "synthetic": synthetic},
+                         "synthetic": synthetic, "calibrated_probability": False},
         },
         "graph": {k: v for k, v in plan.graph_info.items() if k != "corridor"},
         "timings": plan.timings,
         "warnings": list(plan.warnings) + ([SYNTHETIC_WARNING] if synthetic else []),
-        "disclaimer": DISCLAIMER,
+        "disclaimer": SLOWED_DISCLAIMER if (travel_time or "").startswith("visibility_adjusted") else DISCLAIMER,
     }
 
 
@@ -525,7 +605,11 @@ def optimize(body: OptimizeRouteRequest, engine: RoutingEngine, cancel: threadin
             raise _synthetic_refused(model)
     try:
         request = to_engine_request(body, start)
-        plan = engine.plan(request, exposure, cancel=cancel)
+        suggested = getattr(exposure, "suggested_resolution_s", None)
+        if suggested and "time_resolution_s" not in body.options.model_fields_set:
+            request = replace(request, time_resolution_s=suggested)
+        hook = TRAVEL_TIME_HOOKS.get(model)
+        plan = engine.plan(request, exposure, cancel=cancel, **({"travel_time": hook} if hook else {}))
     except CoverageError as error:
         raise HTTPException(422, {"code": "outside_coverage", "message": public_message(str(error))}) from error
     except GraphTooLargeError as error:
@@ -591,6 +675,7 @@ def routing_status(engine: RoutingEngine = Depends(get_engine)):
     else:
         err = None
     return {"api_version": API_VERSION, "engine": ENGINE_VERSION, "regions": regions, "storage_error": err,
+            "algorithms": list(ALGORITHM_REGISTRY.supported),
             "storage": _public_storage() if registry else None, "exposure_models": sorted(EXPOSURE_MODELS),
             "synthetic_exposure_models": sorted(k for k, (_, syn) in EXPOSURE_MODELS.items() if syn),
             "default_exposure_model": default_exposure_model(), "synthetic_exposure_allowed": synthetic_allowed(),

@@ -12,6 +12,7 @@ order of cost plus an admissible lower bound (A*), with deterministic ties.
 The bound comes from reverse Dijkstra searches over the loaded graph with
 every constraint relaxed: remaining drive time (also used to enforce the
 horizon early) and the time and distance terms of J; exposure counts as zero.
+With a loaded forecast, ``forecast_bound`` replaces it by a much tighter one.
 Arrival timestamps are never rounded; ``evaluate_route`` replays a result to
 the same times and cost.
 
@@ -30,6 +31,8 @@ When nothing depends on the clock (no exposure weight, time-invariant speeds,
 no timed closures) every arrival at a state has the same future, so one label
 per state is exact and the search reduces to static A*. Under a horizon this
 also needs the cheapest label to be the earliest, i.e. no distance weight.
+The same holds for the fastest route alone when speeds depend on the clock but
+are FIFO (``TravelTimeProvider.fifo``): arriving earlier is never worse.
 
 Delay loops are forbidden by default. A route may pass a node again only to
 leave it in a direction that was not permitted at its previous pass (a turn
@@ -61,6 +64,7 @@ from ..graph import RoadGraph
 from ..schemas import Coordinate, EdgeId, PathResult, RoadEdge, Snap
 from ..travel_time import TravelTimeProvider
 from ..traversal import path_length_m
+from . import forecast_bound
 from .context import SearchContext, TimedFeasibility  # noqa: F401  (re-exported)
 from .static import ENTERED, GOAL, START
 
@@ -71,7 +75,7 @@ UnknownExposurePolicy = Literal["avoid", "penalize"]
 
 @dataclass(frozen=True)
 class TimeDependentStats:
-    mode: str                 # exact | bucketed | node-only | time-invariant
+    mode: str                 # exact | bucketed | node-only | time-invariant | fifo
     time_resolution_s: float
     expanded: int             # labels taken from the queue and expanded
     pushed: int
@@ -83,11 +87,12 @@ class TimeDependentStats:
     unknown_exposure_edges: int  # traversals whose exposure was unknown
     truncated: bool           # a label cap or the timeout cut the search short
     seconds: float            # search only; excludes graph loading and snapping
+    tolerance: float = 0.0    # the cost may exceed the best by this share
 
     @property
     def exact(self) -> bool:
         """No approximation or truncation affected this search."""
-        return not self.truncated and (self.mode in ("exact", "time-invariant") or not self.approximate_merges)
+        return not self.truncated and not self.tolerance and (self.mode in ("exact", "time-invariant", "fifo") or not self.approximate_merges)
 
 
 @dataclass(frozen=True)
@@ -170,15 +175,34 @@ class _Label:
         return self.first.snap
 
 
+class _Known:
+    """A route found earlier, with the part of ``_Label`` a result needs."""
+
+    def __init__(self, path: PathResult, g: float, t: float):
+        self.path, self.g, self.t, self.snap = path, g, t, path.destination
+
+    def edges(self) -> list[EdgeId]:
+        return list(self.path.edges)
+
+    def origin(self) -> Snap:
+        return self.path.origin
+
+
 class _Search:
     def __init__(self, context: SearchContext, weights, scales, resolution, max_duration_s,
                  max_labels_per_state, max_labels, deadline, unknown_exposure,
-                 unknown_penalty_per_s, forbid_loops, edge_factors):
+                 unknown_penalty_per_s, forbid_loops, edge_factors, tolerance):
         self.context, self.graph = context, context.graph
         self.view = context.view
         self.w_time = weights.time / scales.time_s
         self.w_dist = weights.distance / scales.distance_m
         self.w_exp = weights.exposure / scales.exposure
+        # Cost of a remaining second in the lower bound: its time, plus the
+        # least exposure it can bring (zero unless the evaluator states a floor).
+        floor = context.exposure_floor
+        if unknown_exposure == "penalize":
+            floor = min(floor, unknown_penalty_per_s)
+        self.w_left = self.w_time + self.w_exp * floor
         self.resolution = resolution
         self.max_duration_s = max_duration_s
         self.max_labels_per_state, self.max_labels, self.deadline = max_labels_per_state, max_labels, deadline
@@ -189,6 +213,7 @@ class _Search:
                              unknown_exposure_edges=0)
         self.truncated = False
         self.forbid_loops = forbid_loops
+        self.tolerance, self.tolerated = tolerance, False
 
     def time_key(self, t: float):
         if self.resolution == 0:
@@ -221,19 +246,55 @@ class _Search:
             cost *= factor
         return cost
 
+    def best_known(self, origins: Sequence[Snap], destinations: Sequence[Snap]) -> "_Known | None":
+        """The cheapest route earlier searches found between these snaps, priced
+        for this search: a cost to beat, and the answer if nothing beats it."""
+        counters, best = dict(self.counters), None
+        for path in self.context.known_paths.values():
+            if path.origin not in origins or path.destination not in destinations:
+                continue
+            g, t = 0.0, 0.0
+            for k, eid in enumerate(path.edges):
+                a = path.origin.fraction if k == 0 else 0.0
+                b = path.destination.fraction if k == len(path.edges) - 1 else 1.0
+                step = self.traverse(self.graph.edges[eid], t, a, b)
+                if step is None:
+                    break
+                g, t = g + step[0], t + step[1]
+            else:
+                if t <= self.max_duration_s and (best is None or g < best.g):
+                    best = _Known(path, g, t)
+        self.counters.update(counters)
+        return best
+
     def run(self, origins: Sequence[Snap], destinations: Sequence[Snap]):
         graph, counters = self.graph, self.counters
         goals = {s.edge_id: s for s in destinations}
         check_loops = self.forbid_loops
         seconds_left, metres_left = self.context.lower_bounds(destinations)
-        w_time, w_dist = self.w_time, self.w_dist
+        w_left, w_dist = self.w_left, self.w_dist
+        stretch = 1.0 + self.tolerance
         timed = self.view.timed  # timed closures need the clock time of each node pass
         # Penalised searches get a bound that includes the penalties: far
         # tighter than the plain one along the penalised roads.
-        cost_left = (self.context.weighted_bound(destinations, w_time, w_dist, self.edge_factors,
-                                                 seconds_left, self.max_duration_s)
-                     if self.edge_factors else None)
+        cost_left = ahead = known = None
+        if self.w_exp and math.isfinite(self.max_duration_s) and forecast_bound.applies(self.context):
+            # With a loaded forecast the bound also knows the fog ahead.
+            self.tolerated = self.tolerance > 0
+            # Closures may have changed since a known route was found, so not with timed ones.
+            known = None if timed else self.best_known(origins, destinations)
+            started = time.perf_counter()
+            ahead = forecast_bound.ForecastBound(
+                self.context, origins, destinations, self.w_time, w_dist, self.w_exp, self.edge_factors,
+                self.max_duration_s, math.inf if known is None else known.g)
+            self.context.stats.weighted_bound_searches += 1
+            self.context.stats.bound_seconds += time.perf_counter() - started
+        elif self.edge_factors:
+            cost_left = self.context.weighted_bound(destinations, w_left, w_dist, self.edge_factors,
+                                                    seconds_left, self.max_duration_s)
 
+        # A penalised search wants a different route, so a known one is no answer there.
+        fallback = None if self.edge_factors else known
         best: dict[tuple, _Label] = {}  # (edge, kind, time key) -> current label
         per_state: dict[tuple, int] = {}
         heap: list = []
@@ -270,10 +331,14 @@ class _Search:
         while heap:
             if counters["expanded"] % 1024 == 0 and (time.perf_counter() > self.deadline or self.context.cancelled()):
                 self.truncated = True
-                return None
-            _, _, _, _, key, label = heapq.heappop(heap)
+                return fallback
+            f, _, _, _, key, label = heapq.heappop(heap)
             if best.get(key) is not label:
                 continue  # superseded
+            if fallback is not None and f >= fallback.g and counters["expanded"]:
+                return fallback  # everything left costs at least as much (within the tolerance)
+            if ahead is not None and self.truncated:
+                return fallback  # label cap: the best route known, reported as truncated
             if label.kind == GOAL:
                 return label
             counters["expanded"] += 1
@@ -299,12 +364,19 @@ class _Search:
             if remaining is None or t_end + remaining > self.max_duration_s:
                 counters["pruned_horizon"] += 1
                 continue
+            if ahead is not None:
+                rest = ahead.remaining(node, t_end)
+                if rest is None:
+                    counters["pruned_horizon"] += 1
+                    continue
             c = self.cost(edge, t, begin, 1.0, seconds)
             if c is None:
                 continue
             g_end = g + c
-            if cost_left is None:
-                f = g_end + w_time * remaining + w_dist * metres_left[node]
+            if ahead is not None:
+                f = g_end + stretch * rest
+            elif cost_left is None:
+                f = g_end + w_left * remaining + w_dist * metres_left[node]
             else:
                 f = g_end + cost_left[node]
             at = self.context.at(t_end) if timed else None
@@ -320,7 +392,7 @@ class _Search:
                 if depth % CHECKPOINT == 0:
                     child.nodes = child.path_nodes()
                 push((nxt.id, ENTERED, t_key), child, f)
-        return None
+        return fallback
 
 
 def time_dependent_route(
@@ -363,6 +435,7 @@ def search_route(
     unknown_penalty_per_s: float | None = None,
     allow_loops: bool = False,
     edge_factors: Mapping[EdgeId, float] | None = None,
+    tolerance: float = 0.0,
 ) -> TimeDependentRoute:
     """Least-``J`` feasible route from the context's origin at its departure.
 
@@ -382,6 +455,11 @@ def search_route(
     ``edge_factors`` (each >= 1) multiply the cost of listed edges; used to
     steer away from earlier routes when generating alternatives. The returned
     ``cost`` then includes those penalties.
+
+    ``tolerance`` (weighted A*) only acts when a loaded forecast is searched:
+    the route may then cost up to that share more than the best one, before
+    time buckets. Near-equal routes are common in light haze, and telling
+    them apart is most of the work.
     """
     graph, start = context.graph, context.start
     if not (time_resolution_s >= 0):
@@ -392,6 +470,8 @@ def search_route(
         unknown_penalty_per_s is not None and 0 <= unknown_penalty_per_s < math.inf
     ):
         raise ValueError("penalize needs a finite, nonnegative unknown_penalty_per_s")
+    if not 0 <= tolerance < math.inf:
+        raise ValueError("tolerance must be finite and >= 0")
     if edge_factors and any(not 1 <= f < math.inf for f in edge_factors.values()):
         raise ValueError("edge factors must be finite and >= 1")
     if max_duration_s is None:
@@ -408,6 +488,9 @@ def search_route(
     )
     if time_invariant:
         mode, resolution = "time-invariant", math.inf
+    elif (weights.exposure == 0 and weights.distance == 0 and not edge_factors
+          and context.travel_time_fifo and not context.timed_closures):
+        mode, resolution = "fifo", math.inf
     elif time_resolution_s == 0:
         mode, resolution = "exact", 0.0
     elif math.isinf(time_resolution_s):
@@ -418,11 +501,12 @@ def search_route(
     began = time.perf_counter()
     search = _Search(context, weights, scales, resolution, max_duration_s, max_labels_per_state,
                      max_labels, began + timeout_s, unknown_exposure, unknown_penalty_per_s or 0.0,
-                     not allow_loops, edge_factors)
+                     not allow_loops, edge_factors, tolerance)
 
     def finish(path: PathResult, cost=None, arrival=None) -> TimeDependentRoute:
         stats = TimeDependentStats(mode, resolution, **search.counters, truncated=search.truncated,
-                                   seconds=time.perf_counter() - began)
+                                   seconds=time.perf_counter() - began,
+                                   tolerance=tolerance if search.tolerated else 0.0)
         return TimeDependentRoute(path, cost, start, arrival, stats)
 
     origin_tiers, destination_tiers = context.origin_tiers, context.destination_tiers
@@ -461,12 +545,16 @@ def search_route(
         if mode == "bucketed":
             warnings.add(f"approximate: time-bucketed search ({resolution:g} s buckets,"
                          f" {search.counters['approximate_merges']} merges); may not be optimal")
+        if search.tolerated:
+            warnings.add(f"approximate: a search may miss the best route by up to {tolerance:.0%}")
         if search.truncated:
             warnings.add("search truncated by label or time limits; may not be optimal")
         if mode == "node-only":
             warnings.add("node-only labels; not valid for time-dependent costs")
         path = PathResult("ok", tuple(edges), origin_snap, destination_snap,
                           path_length_m(graph, edges, origin_snap, destination_snap), tuple(sorted(warnings)))
+        if not search.truncated:
+            context.remember(path)
         return finish(path, cost, start + timedelta(seconds=arrival_s))
     status = "truncated" if search.truncated else "no_route"
     return finish(PathResult(status, warnings=tuple(graph.metadata.get("warnings", ()))))

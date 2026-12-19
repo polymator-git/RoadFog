@@ -1,0 +1,345 @@
+from pathlib import Path
+import json
+import os
+import threading
+
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+
+MODEL_PATH = BASE_DIR / "models/trained/xgboost_30m_classification.json"
+MEDIANS_PATH = BASE_DIR / "models/trained/xgboost_30m_feature_medians.json"
+RAW_PATH = BASE_DIR / "data/raw/iem_metar/METAR_2025_2026.csv"
+
+LOOKBACK = 12
+INTERVAL_MINUTES = 30
+MAX_STALENESS_MINUTES = 20
+EXPECTED_SPAN_MINUTES = (LOOKBACK - 1) * INTERVAL_MINUTES
+
+METRES_PER_MILE = 1609.344
+KNOTS_TO_MS = 0.514444
+
+FEATURES = [
+    "lat",
+    "lon",
+    "current_visibility_m",
+    "temperature_c",
+    "dewpoint_c",
+    "dewpoint_depression_c",
+    "relh",
+    "wind_speed_ms",
+    "wind_u",
+    "wind_v",
+    "p01i",
+    "hour_sin",
+    "hour_cos",
+    "day_sin",
+    "day_cos",
+]
+
+RAW_COLUMNS = [
+    "station", "valid", "lat", "lon", "vsby",
+    "tmpf", "dwpf", "relh", "sknt", "drct", "p01i"
+]
+
+
+class ObservationsUnavailable(RuntimeError):
+    """The METAR file the station model reads is not on this server."""
+
+
+def observations_path():
+    configured = os.environ.get("FOGROUTE_METAR_CSV", "").strip()
+    return Path(configured).expanduser() if configured else RAW_PATH
+
+
+class FogPredictor:
+
+    def __init__(self):
+
+        # The native booster, so that inference does not need scikit-learn.
+        self.model = xgb.Booster()
+        self.model.load_model(str(MODEL_PATH))
+        # Early stopping kept a few trees past the best round; like
+        # XGBClassifier.predict_proba, use only those up to it.
+        self.rounds = (0, int(self.model.attr("best_iteration") or -1) + 1)
+
+        with open(MEDIANS_PATH) as f:
+            medians = json.load(f)
+
+        self.medians = pd.Series(medians)[FEATURES].astype(float)
+
+        expected = LOOKBACK * len(FEATURES)
+
+        if self.model.num_features() != expected:
+            raise ValueError("Model input feature count mismatch.")
+
+    def engineer_features(self, df):
+
+        df = df.copy()
+
+        df["valid"] = pd.to_datetime(
+            df["valid"], utc=True, errors="coerce"
+        )
+
+        numeric = [
+            "lat", "lon", "vsby", "tmpf", "dwpf",
+            "relh", "sknt", "drct", "p01i"
+        ]
+
+        for col in numeric:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        df = df.dropna(
+            subset=["station", "valid", "vsby", "lat", "lon"]
+        )
+
+        df["current_visibility_m"] = (
+            df["vsby"] * METRES_PER_MILE
+        )
+
+        df["temperature_c"] = (
+            df["tmpf"] - 32
+        ) * 5 / 9
+
+        df["dewpoint_c"] = (
+            df["dwpf"] - 32
+        ) * 5 / 9
+
+        df["wind_speed_ms"] = (
+            df["sknt"] * KNOTS_TO_MS
+        )
+
+        df.loc[
+            ~df["current_visibility_m"].between(0, 16093.44),
+            "current_visibility_m"
+        ] = np.nan
+
+        df.loc[
+            ~df["temperature_c"].between(-80, 60),
+            "temperature_c"
+        ] = np.nan
+
+        df.loc[
+            ~df["dewpoint_c"].between(-80, 60),
+            "dewpoint_c"
+        ] = np.nan
+
+        df.loc[
+            ~df["relh"].between(0, 100),
+            "relh"
+        ] = np.nan
+
+        df.loc[
+            ~df["wind_speed_ms"].between(0, 80),
+            "wind_speed_ms"
+        ] = np.nan
+
+        df.loc[
+            ~df["drct"].between(0, 360),
+            "drct"
+        ] = np.nan
+
+        df.loc[df["p01i"] < 0, "p01i"] = np.nan
+
+        df["dewpoint_depression_c"] = (
+            df["temperature_c"] - df["dewpoint_c"]
+        )
+
+        df.loc[
+            df["dewpoint_depression_c"] < 0,
+            "dewpoint_depression_c"
+        ] = np.nan
+
+        radians = np.deg2rad(df["drct"])
+
+        df["wind_u"] = (
+            -df["wind_speed_ms"] * np.sin(radians)
+        )
+
+        df["wind_v"] = (
+            -df["wind_speed_ms"] * np.cos(radians)
+        )
+
+        hour = (
+            df["valid"].dt.hour
+            + df["valid"].dt.minute / 60
+        )
+
+        df["hour_sin"] = np.sin(2 * np.pi * hour / 24)
+        df["hour_cos"] = np.cos(2 * np.pi * hour / 24)
+
+        day = df["valid"].dt.day_of_year
+
+        df["day_sin"] = np.sin(2 * np.pi * day / 365.25)
+        df["day_cos"] = np.cos(2 * np.pi * day / 365.25)
+
+        return df
+
+    def load_station_data(self, station):
+
+        path = observations_path()
+        if not path.exists():
+            raise ObservationsUnavailable(
+                "no METAR observations on this server (see FOGROUTE_METAR_CSV)"
+            )
+
+        df = pd.read_csv(
+            path,
+            usecols=RAW_COLUMNS,
+            low_memory=False
+        )
+
+        df["station"] = df["station"].astype(str).str.strip()
+
+        df = df[df["station"] == station].copy()
+
+        if df.empty:
+            raise ValueError(f"No observations found for {station}")
+
+        df = self.engineer_features(df)
+
+        # Training drops rows whose current visibility is invalid after
+        # physical-range checks. Keep inference preprocessing identical.
+        df = df.dropna(subset=["current_visibility_m"])
+
+        df = df.drop_duplicates(
+            subset=["station", "valid"],
+            keep="last"
+        )
+
+        return df.sort_values("valid").reset_index(drop=True)
+
+    @staticmethod
+    def _timestamp_ns(values):
+        """Return timestamps in nanoseconds independent of pandas resolution."""
+        return (
+            pd.to_datetime(values, utc=True)
+            .dt.as_unit("ns")
+            .astype("int64")
+            .to_numpy()
+        )
+
+    def _validate_sequence(self, sequence, station=None):
+        if len(sequence) != LOOKBACK:
+            raise ValueError(
+                f"Invalid observation sequence for {station or 'station'}: "
+                f"expected {LOOKBACK} observations, got {len(sequence)}."
+            )
+
+        times = self._timestamp_ns(sequence["valid"])
+        if np.any(np.diff(times) <= 0):
+            raise ValueError(
+                f"Invalid observation sequence for {station or 'station'}: "
+                "observations are not strictly chronological."
+            )
+
+        span_minutes = (times[-1] - times[0]) / (60 * 1_000_000_000)
+        min_span = EXPECTED_SPAN_MINUTES - MAX_STALENESS_MINUTES
+        if not min_span <= span_minutes <= EXPECTED_SPAN_MINUTES:
+            raise ValueError(
+                f"Invalid observation sequence for {station or 'station'}: "
+                f"history spans {span_minutes:.1f} minutes; expected "
+                f"approximately {EXPECTED_SPAN_MINUTES} minutes."
+            )
+
+        return sequence
+
+    def build_latest_sequence(self, df):
+
+        df = df.sort_values("valid").reset_index(drop=True)
+        times = self._timestamp_ns(df["valid"])
+
+        offsets = (
+            np.arange(LOOKBACK - 1, -1, -1)
+            * INTERVAL_MINUTES
+            * 60_000_000_000
+        )
+
+        max_age = MAX_STALENESS_MINUTES * 60 * 1_000_000_000
+
+        for end in range(len(times) - 1, LOOKBACK - 2, -1):
+
+            slots = times[end] - offsets
+
+            indices = (
+                np.searchsorted(times, slots, side="right") - 1
+            )
+
+            if np.any(indices < 0):
+                continue
+
+            ages = slots - times[indices]
+
+            if not np.all((ages >= 0) & (ages <= max_age)):
+                continue
+
+            selected = df.iloc[indices].copy()
+
+            return self._validate_sequence(
+                selected,
+                station=selected["station"].iloc[0],
+            )
+
+        raise ValueError(
+            f"No valid six-hour observation window found for "
+            f"{df['station'].iloc[0]}. "
+            "Need 12 half-hour slots with maximum 20-minute staleness."
+        )
+
+    def build_input_matrix(self, sequence):
+        """Apply the training imputation and flatten features in model order."""
+        values = (
+            sequence[FEATURES]
+            .replace([np.inf, -np.inf], np.nan)
+            .fillna(self.medians)
+            .to_numpy(dtype=np.float32)
+        )
+        return values.reshape(1, LOOKBACK * len(FEATURES))
+
+    def predict_station(self, station):
+
+        df = self.load_station_data(station)
+
+        sequence = self.build_latest_sequence(df)
+
+        matrix = self.build_input_matrix(sequence)
+
+        probability = float(
+            self.model.predict(xgb.DMatrix(matrix), iteration_range=self.rounds)[0]
+        )
+
+        return {
+            "station": station,
+            "latest_observation": str(sequence["valid"].iloc[-1]),
+            "history_start": str(sequence["valid"].iloc[0]),
+            "prediction_horizon_minutes": 30,
+            "low_visibility_probability": round(probability, 4),
+            # Trained with class weights (scale_pos_weight) and not recalibrated:
+            # a ranking score, higher than the real frequency of low visibility.
+            "probability_calibrated": False,
+            "observation_age_minutes": round(
+                (pd.Timestamp.now(tz="UTC") - sequence["valid"].iloc[-1]).total_seconds() / 60
+            ),
+            "low_visibility_predicted": probability >= 0.5,
+            "visibility_threshold_m": 1000,
+            "model": "XGBoost",
+            "input_observations": 12
+        }
+
+
+_predictor = None
+_predictor_lock = threading.Lock()
+
+
+def predict_station(station):
+
+    global _predictor
+
+    with _predictor_lock:
+        if _predictor is None:
+            _predictor = FogPredictor()
+
+    return _predictor.predict_station(station)
