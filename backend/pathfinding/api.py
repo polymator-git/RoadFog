@@ -50,8 +50,9 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_val
 from .algorithms import ALGORITHM_REGISTRY
 from .corridor import CoverageError, GraphTooLargeError
 from .costs import DetourBounds, ObjectiveWeights
+from .explain import fog_stretches, recommendation
 from .forecast import ExposureEvaluator, FogZone, SyntheticFogExposure
-from .optimizer import PlanCancelled, RouteRequest, RoutingEngine, RoutePlan
+from .optimizer import FORECAST_MARGIN, PlanCancelled, RouteRequest, RoutingEngine, RoutePlan
 from .geo import edge_profile, point_at
 from .prediction import MockFogProvider, PredictionExposureEvaluator
 from .schemas import Closure, Coordinate, VehicleProfile
@@ -70,6 +71,7 @@ GRACE_S = 10.0
 PREWARM_TIMEOUT_S = 120.0
 MAX_CONCURRENT = int(os.environ.get("FOGROUTE_MAX_CONCURRENT_PLANS", "2"))
 SYNTHETIC_WARNING = "exposure is SYNTHETIC test data, not a forecast"
+STALE_WARNING = "STALE forecast: the latest one could not be loaded, so an older one is used"
 
 log = logging.getLogger(__name__)
 
@@ -406,9 +408,9 @@ def visibility_band(visibility_m: float | None) -> str:
     return "MODERATE" if visibility_m < 2_000 else "CLEAR"
 
 
-def _forecasts(plan: RoutePlan, evaluation, exposure, zone) -> list[dict] | None:
-    """Per traversal, the point forecast at its middle when the vehicle is there;
-    ``None`` for models without point forecasts (``synthetic``)."""
+def _point_forecasts(plan: RoutePlan, evaluation, exposure) -> list | None:
+    """Per traversal, the point forecast at its middle when the vehicle is there
+    (``None`` where unknown); ``None`` for models without any (``synthetic``)."""
     lookup = getattr(exposure, "prediction", None)
     if lookup is None:
         return None
@@ -421,8 +423,13 @@ def _forecasts(plan: RoutePlan, evaluation, exposure, zone) -> list[dict] | None
         if covered is None or covered[0] <= middle <= covered[1]:
             p = lookup(point_at(edge.geometry, edge_profile(edge.geometry), (t.start_fraction + t.end_fraction) / 2),
                        middle)
-        if p is None or p.status != "ok":
-            p = None
+        out.append(p if p is not None and p.status == "ok" else None)
+    return out
+
+
+def _forecasts(evaluation, points: list, zone) -> list[dict]:
+    out = []
+    for t, p in zip(evaluation.traversals, points):
         out.append({
             "effective_speed_kmh": _round(3.6 * t.length_m / t.duration_s, 1) if t.duration_s else None,
             "predicted_visibility_m": _round(p.visibility_m, 0) if p else None,
@@ -434,6 +441,19 @@ def _forecasts(plan: RoutePlan, evaluation, exposure, zone) -> list[dict] | None
     return out
 
 
+def _forecast_json(exposure, zone) -> dict | None:
+    """Where the fog data comes from and how old it is; ``None`` without a forecast."""
+    ask = getattr(exposure, "freshness", None)
+    known = ask() if ask is not None else None
+    if known is None:
+        return None
+    covered = exposure.coverage()
+    return {"provider": known["provider"], "weather_model": known["weather_model"],
+            "retrieved_at": _iso(known["retrieved_at"], zone), "age_s": _round(known["age_s"], 0),
+            "stale": known["stale"], "missing_share": _round(known["missing_share"], 3),
+            "valid_from": _iso(covered[0], zone), "valid_to": _iso(covered[1], zone)}
+
+
 def _fog_summary(forecasts: list[dict]) -> dict:
     visible = [f["predicted_visibility_m"] for f in forecasts if f["predicted_visibility_m"] is not None]
     bands = [f["severity"] for f in forecasts]
@@ -443,7 +463,8 @@ def _fog_summary(forecasts: list[dict]) -> dict:
             "overall_severity": max(bands, key=BANDS.index, default="UNKNOWN")}
 
 
-def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_segments, base, synthetic, exposure):
+def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_segments, base, synthetic, exposure,
+                stale: bool):
     cand = scored.candidate
     ev, m = cand.evaluation, cand.metrics
     out = {
@@ -474,7 +495,8 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
             "exposure_change": _round(change, 2),
             "exposure_change_ratio": _round(change / bm.exposure, 3) if change is not None and bm.exposure else None,
         }
-    forecasts = _forecasts(plan, ev, exposure, zone)
+    points = _point_forecasts(plan, ev, exposure)
+    forecasts = None if points is None else _forecasts(ev, points, zone)
     if forecasts is not None:
         out["fog_summary"] = _fog_summary(forecasts)
     offsets: list[int] = []
@@ -482,6 +504,8 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
         line = route_geometry(plan.graph, cand.path, offsets)
         if include_geometry:
             out["geometry"] = [[round(p.lat, 6), round(p.lon, 6)] for p in line]
+    out["fog_stretches"] = fog_stretches(plan.graph, ev, points, offsets, synthetic=synthetic, stale=stale,
+                                         iso=lambda t: _iso(t, zone))
     if include_segments:
         segments = []
         for k, (t, start_index) in enumerate(zip(ev.traversals, offsets)):
@@ -522,19 +546,22 @@ def _departure_json(plan: RoutePlan, zone):
 
 
 def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: ExposureEvaluator, synthetic: bool,
-                  zone, start: datetime, model: str) -> dict:
+                  zone, start: datetime, model: str, resolution_s: float) -> dict:
     opts = request.options
     routes = []
     base = next((r for r in plan.routes if "fastest" in r.roles), None)
+    forecast = _forecast_json(exposure, zone)
+    stale = bool(forecast and forecast["stale"])
     for i, scored in enumerate(plan.routes):
         routes.append(_route_json(i, scored, plan, zone, opts.include_geometry, opts.include_segments,
-                                  base if scored is not base else None, synthetic, exposure))
+                                  base if scored is not base else None, synthetic, exposure, stale))
     chosen = [r for r, s in zip(routes, plan.routes) if "leave_now" not in s.roles]
     rankable = [r for r in chosen if r["objective"]["rankable"]]
     recommended = min(rankable, key=lambda r: r["objective"]["value"])["id"] if rankable else None
     graph_meta = plan.graph.metadata if plan.graph is not None else {}
     alternatives = plan.alternatives
     travel_time = plan.routes[0].candidate.evaluation.travel_time_source if plan.routes else None
+    slowed = (travel_time or "").startswith("visibility_adjusted")
     return {
         "api_version": API_VERSION,
         "status": plan.status,
@@ -544,6 +571,10 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
         "requested_departure": _iso(start, zone),
         "departure": _iso(plan.departure, zone),
         "recommended": recommended,
+        "recommendation": recommendation(plan, None if recommended is None else int(recommended[1:]), forecast,
+                                         slowed, resolution_s, lambda t: _iso(t, zone))
+        if routes else None,
+        "forecast": forecast,
         "routes": routes,
         "departure_optimisation": _departure_json(plan, zone),
         "rejected": [{"role": r.role, "reason": r.reason} for r in alternatives.rejected] if alternatives else [],
@@ -560,8 +591,8 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
         },
         "graph": {k: v for k, v in plan.graph_info.items() if k != "corridor"},
         "timings": plan.timings,
-        "warnings": list(plan.warnings) + ([SYNTHETIC_WARNING] if synthetic else []),
-        "disclaimer": SLOWED_DISCLAIMER if (travel_time or "").startswith("visibility_adjusted") else DISCLAIMER,
+        "warnings": list(plan.warnings) + ([SYNTHETIC_WARNING] if synthetic else []) + ([STALE_WARNING] if stale else []),
+        "disclaimer": SLOWED_DISCLAIMER if slowed else DISCLAIMER,
     }
 
 
@@ -621,7 +652,8 @@ def optimize(body: OptimizeRouteRequest, engine: RoutingEngine, cancel: threadin
     except ValueError as error:
         raise HTTPException(422, {"code": "invalid_request", "message": public_message(str(error))}) from error
     zone_name = body.timezone or getattr(engine, "region_timezones", {}).get(plan.region) or "UTC"
-    return plan_response(plan, body, exposure, synthetic, ZoneInfo(zone_name), start, model)
+    return plan_response(plan, body, exposure, synthetic, ZoneInfo(zone_name), start, model,
+                         request.time_resolution_s)
 
 
 @router.post("/optimize-route")
@@ -634,19 +666,43 @@ async def optimize_route(body: OptimizeRouteRequest, engine: RoutingEngine = Dep
 class PrewarmIn(BaseModel):
     origin: Point
     destination: Point
+    departure_time: AwareDatetime | None = Field(default=None, description="also load the fog forecast for this time")
+    latest_departure: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.latest_departure is not None and (self.departure_time is None
+                                                  or self.latest_departure < self.departure_time):
+            raise ValueError("latest_departure needs a departure_time before it")
+        return self
+
+
+def _prewarm_forecast(body: PrewarmIn, graph, cancel: threading.Event) -> dict | None:
+    """Download what a request for this journey would; ``None`` without a forecast model."""
+    factory, synthetic = EXPOSURE_MODELS.get(default_exposure_model(), (None, True))
+    if factory is None or synthetic:
+        return None
+    start = body.departure_time.astimezone(timezone.utc)
+    exposure = factory(ExposureSpec(), start)
+    if not isinstance(exposure, PredictionExposureEvaluator):
+        return None
+    exposure.prepare(graph, start, (body.latest_departure or start) + FORECAST_MARGIN, stop=cancel.is_set)
+    return _forecast_json(exposure, timezone.utc)
 
 
 @router.post("/routing/prewarm")
 async def prewarm(body: PrewarmIn, engine: RoutingEngine = Depends(get_engine)):
-    """Load (and cache) the corridor graph for a journey ahead of requests."""
-    def run():
+    """Load (and cache) the corridor graph for a journey ahead of requests, and
+    with a ``departure_time`` the fog forecast its roads need."""
+    def run(cancel):
         from .feasibility import FeasibilityPolicy
         provider = engine.select_provider(body.origin.coordinate(), body.destination.coordinate())
-        _, info, connected = engine._graph(provider, body.origin.coordinate(), body.destination.coordinate(),
+        graph, info, connected = engine._graph(provider, body.origin.coordinate(), body.destination.coordinate(),
                                            FeasibilityPolicy(), None, 250.0)
-        return {**{k: v for k, v in info.items() if k not in ("corridor", "probe")}, "connected": connected}
+        return {**{k: v for k, v in info.items() if k not in ("corridor", "probe")}, "connected": connected,
+                "forecast": _prewarm_forecast(body, graph, cancel) if body.departure_time and connected else None}
     try:
-        return await _run_limited(lambda cancel: run(), PREWARM_TIMEOUT_S)
+        return await _run_limited(run, PREWARM_TIMEOUT_S)
     except CoverageError as error:
         raise HTTPException(422, {"code": "outside_coverage", "message": public_message(str(error))}) from error
     except GraphTooLargeError as error:

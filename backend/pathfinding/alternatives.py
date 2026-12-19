@@ -24,7 +24,9 @@ bounds, exposure cache). The steps:
    overlaps an accepted route by more than ``max_overlap`` of the shorter
    route's length, or is dominated on (time, distance, exposure) by one, is
    rejected with the reason recorded. The lowest-exposure route is exempt from
-   the overlap filter; if dominated, its role passes to the dominating route.
+   the overlap filter, and so is a balanced route that scores over 1% better
+   than the one it overlaps. A dominated lowest-exposure route passes its
+   role to the dominating one.
 
 This is a candidate generator. Weighted searches find supported points of the
 trade-off only, and the default 60 s time buckets are approximate; neither
@@ -50,6 +52,7 @@ from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route, tree
 FORECAST_TOLERANCE = {"balanced": 0.01, "lowest_exposure": 0.05}
 FORECAST_MAX_LABELS = 150_000
 FORECAST_ALTERNATIVE_TRIES = 6
+SIMILAR_SCORE = 0.01  # a balanced route this much better than one it overlaps is kept
 TIE_BREAK = 1e-3  # weight of time in the shortest and lowest-exposure searches
 ROLE_ORDER = ("fastest", "lowest_exposure", "balanced", "shortest", "alternative", "pareto")
 
@@ -90,6 +93,7 @@ class Candidate:
     extra_m: float = 0.0
     exposure_change: float | None = None
     explanation: str = ""
+    gap: float | None = None             # proven: the best route for J costs at most this share less
 
     @property
     def metrics(self) -> RouteMetrics:
@@ -294,7 +298,7 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
     # 4. Independent verification.
     verified: list[Candidate] = []
 
-    def add(role: str, path: PathResult, approximate: bool, seconds: float) -> None:
+    def add(role: str, path: PathResult, approximate: bool, seconds: float, gap: float | None = None) -> None:
         evaluation = replay(path)
         if evaluation.problems:
             rejected.append(Rejection(role, f"failed verification: {evaluation.problems[0]}", evaluation.metrics))
@@ -303,14 +307,15 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
             rejected.append(Rejection(role, "exceeds the detour limit", evaluation.metrics))
             return
         verified.append(Candidate((role,), path, evaluation, objective(evaluation.metrics, prefs.weights, scales),
-                                  approximate, seconds))
+                                  approximate, seconds, gap=gap))
 
     for role, result in raw:
         if result.path.status != "ok":
             rejected.append(Rejection(role, f"no route ({result.path.status})"))
             continue
         approximate = not result.stats.exact or any(w.startswith("approximate") for w in result.path.warnings)
-        add(role, result.path, approximate, result.stats.seconds)
+        # Only the balanced search minimises J itself.
+        add(role, result.path, approximate, result.stats.seconds, result.stats.gap if role == "balanced" else None)
     for path, approximate in pareto_paths:
         add("pareto", path, approximate, 0.0)
 
@@ -321,7 +326,8 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
         if twin is not None:
             a = accepted[twin]
             if cand.roles[0] not in a.roles:
-                accepted[twin] = replace(a, roles=a.roles + cand.roles, approximate=a.approximate or cand.approximate)
+                accepted[twin] = replace(a, roles=a.roles + cand.roles, approximate=a.approximate or cand.approximate,
+                                         gap=a.gap if cand.gap is None else cand.gap)
             continue
         accepted.append(cand)
 
@@ -339,8 +345,14 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
                 continue
             close = max(((overlap(cand.evaluation, k.evaluation), k) for k in kept), key=lambda x: x[0],
                         default=(0.0, None))
-            # The lowest-exposure route is always offered, however similar.
-            if close[0] > prefs.max_overlap and "lowest_exposure" not in cand.roles:
+            # The lowest-exposure route is always offered, however similar. The
+            # balanced one is the answer to what was asked: similar roads are no
+            # reason to drop it for a route that scores worse.
+            wanted_anyway = "lowest_exposure" in cand.roles or (
+                "balanced" in cand.roles and cand.objective.rankable and close[1] is not None and (
+                    not close[1].objective.rankable
+                    or cand.objective.value < (1.0 - SIMILAR_SCORE) * close[1].objective.value))
+            if close[0] > prefs.max_overlap and not wanted_anyway:
                 rejected.append(Rejection("/".join(cand.roles),
                                           f"{close[0]:.0%} overlap with {'/'.join(close[1].roles)}", cand.metrics))
                 continue

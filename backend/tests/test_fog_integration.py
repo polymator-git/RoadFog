@@ -646,3 +646,95 @@ def test_navigation_sessions_are_bounded_and_expire(monkeypatch):
     monkeypatch.setattr(navigation, "IDLE_S", -1.0)
     assert c.get(f"/api/v1/navigation/{trip['session_id']}").status_code == 404
     start_trip(c)  # the expired session made room
+
+
+# --- what the answer says about itself ---
+
+def plan_json(**extra):
+    r = http().post("/api/v1/optimize-route", json=request_body(**extra))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_stretches_cover_each_route_and_agree_with_its_segments(open_meteo):
+    open_meteo.visibility = lambda lat, lon, when: 300.0 if lon < 77.01 else 20_000.0
+    for route in plan_json()["routes"]:
+        runs, segments = route["fog_stretches"], route["segments"]
+        assert runs[0]["start"] == route["geometry"][0] and runs[-1]["end"] == route["geometry"][-1]
+        assert runs[0]["entry"] == route["departure"] and runs[-1]["exit"] == route["arrival"]
+        assert runs[0]["start_m"] == 0 and runs[-1]["end_m"] == pytest.approx(route["length_m"], abs=0.2)
+        assert sum(x["exposure"] for x in runs) == pytest.approx(route["exposure"]["value"], abs=0.02)
+        for a, b in zip(runs, runs[1:]):
+            assert a["level"] != b["level"] and a["exit"] == b["entry"] and a["end"] == b["start"]
+            assert a["geometry_start"] < b["geometry_start"]
+        assert {x["data_status"] for x in runs} == {"current"} and not any("confidence" in x for x in runs)
+        seen = [s["predicted_visibility_m"] for s in segments]
+        assert min(x["minimum_visibility_m"] for x in runs) == min(seen)
+
+
+def test_unknown_fog_is_its_own_level_and_gets_no_recommendation(open_meteo):
+    open_meteo.down = True
+    r = plan_json()
+    assert r["recommended"] is None and r["recommendation"]["route"] is None
+    assert "No route is recommended" in r["recommendation"]["reasons"][0]
+    for route in r["routes"]:
+        run, = route["fog_stretches"]
+        assert (run["level"], run["data_status"], run["exposure"]) == ("unknown", "unavailable", None)
+    assert r["forecast"]["retrieved_at"] is None and r["forecast"]["missing_share"] == 1
+
+
+def test_the_recommendation_explains_itself(open_meteo):
+    open_meteo.visibility = lambda lat, lon, when: 150.0
+    r = plan_json()
+    why = r["recommendation"]
+    best = next(x for x in r["routes"] if x["id"] == r["recommended"])
+    assert why["route"] == best["id"] and why["reasons"]
+    if "fastest" in best["roles"]:
+        assert why["versus_fastest"] is None and "fastest route" in why["reasons"][0]
+    else:
+        assert why["versus_fastest"]["extra_drive_s"] == pytest.approx(best["vs_fastest"]["extra_drive_s"], abs=0.2)
+    assert any("provisional" in c for c in why["cautions"]) and why["unknown_m"] == 0
+    assert why["search"]["exact"] is not best["approximate"]
+    assert r["forecast"]["provider"] == "open-meteo" and r["forecast"]["stale"] is False
+    words = " ".join(why["reasons"] + why["cautions"]).lower()
+    assert not any(word in words for word in ("safe", "probab", "guarantee", "accident"))
+
+
+def test_a_stale_forecast_is_said_to_be_stale_everywhere(open_meteo):
+    registered = environment.register_open_meteo()
+    registered._now, registered.ttl_s, registered.retry_s = (lambda: NOW), 0.0, 60.0
+    open_meteo.visibility = lambda lat, lon, when: 400.0
+    assert plan_json()["forecast"]["stale"] is False
+    open_meteo.down = True
+    r = plan_json()
+    assert r["forecast"]["stale"] is True and any(w.startswith("STALE") for w in r["warnings"])
+    assert "older" in r["recommendation"]["cautions"][0]
+    assert {x["data_status"] for route in r["routes"] for x in route["fog_stretches"]} == {"stale"}
+
+
+def test_synthetic_fog_is_marked_in_every_stretch():
+    r = plan_json(exposure={"model": "synthetic", "patches": body()["exposure"]["patches"]})
+    assert r["synthetic_exposure"] and r["forecast"] is None
+    assert {x["data_status"] for route in r["routes"] for x in route["fog_stretches"]} == {"synthetic"}
+
+
+def test_leaving_later_is_explained_with_its_gain(open_meteo):
+    open_meteo.visibility = lambda lat, lon, when: 150.0 if when < DEPART + timedelta(minutes=45) else 20_000.0
+    b = request_body(latest_departure=(DEPART + timedelta(hours=2)).isoformat())
+    b["preferences"] = {"exposure_weight": 5.0, "wait_weight": 0.01}
+    r = http().post("/api/v1/optimize-route", json=b).json()
+    later = r["recommendation"]["departure"]
+    assert later["later_is_better"] and later["wait_s"] > 0 and later["exposure_avoided"] > 0
+    assert any("later has" in x for x in r["recommendation"]["reasons"])
+
+
+def test_prewarming_loads_the_forecast_a_request_will_need(open_meteo, monkeypatch):
+    monkeypatch.setenv("FOGROUTE_DEFAULT_EXPOSURE_MODEL", "open_meteo")
+    b, c = request_body(), http()
+    trip = {k: b[k] for k in ("origin", "destination")}
+    assert c.post("/api/v1/routing/prewarm", json=trip).json()["forecast"] is None and not open_meteo.calls
+    r = c.post("/api/v1/routing/prewarm", json={**trip, "departure_time": b["departure_time"]}).json()
+    assert r["connected"] and r["forecast"]["stale"] is False and len(open_meteo.calls) == 1
+    assert c.post("/api/v1/optimize-route", json=b).json()["recommended"] and len(open_meteo.calls) == 1
+    bad = {**trip, "latest_departure": b["departure_time"]}
+    assert c.post("/api/v1/routing/prewarm", json=bad).status_code == 422
