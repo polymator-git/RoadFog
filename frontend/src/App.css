@@ -175,8 +175,43 @@ button {
 
 .legend-dot.low { background: #69b99b; }
 .legend-dot.medium { background: #d8c46a; }
+.legend-dot.elevated { background: #e8c078; }
 .legend-dot.high { background: #e8a34b; }
 .legend-dot.severe { background: #e56b5d; }
+.legend-dot.unknown { background: #8c969f; }
+
+.panel-card label {
+  display: block;
+  color: #94a2b4;
+  font-size: 11px;
+  margin: 9px 0;
+}
+
+.panel-card input[type="number"] {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  color: #e8edf5;
+  background: #0d151f;
+  border: 1px solid #2a3849;
+  border-radius: 6px;
+}
+
+.check-row { display: flex !important; align-items: center; gap: 7px; }
+.check-row input { width: auto; }
+.primary-button, .secondary-button {
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.primary-button { color: white; background: #3478f6; border: 1px solid #4b8af7; }
+.secondary-button { color: #dce7f8; background: #172231; border: 1px solid #3a4c61; }
+.primary-button:disabled { opacity: .55; cursor: wait; }
+.simulation-note { color: #e6bd72; font-size: 10px; letter-spacing: .8px; }
+.error-banner { margin-top: 12px; padding: 10px 12px; color: #ffd0ca; background: #3a1f26; border: 1px solid #8b414d; border-radius: 7px; font-size: 12px; }
 
 .timeline-panel {
   margin-top: 16px;

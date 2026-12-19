@@ -7,10 +7,12 @@ from services.routing_api import fetch_routes
 from pydantic import BaseModel
 from typing import List, Dict, Any
 from models.fog_predictor import predict_station
+from services.graph_fog_scoring import score_road_graph, score_route
 
 
 from services.weather_api import fetch_weather
 from models.fog_estimator import estimate_fog_favourability
+from pathfinding.api import router as routing_router
 
 app = FastAPI(
     title="FogRoute API",
@@ -28,6 +30,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# The pathfinding branch is mounted as a separate versioned API.  It consumes
+# the same weather/fog adapters but keeps graph search independent of model
+# internals.  The legacy prototype endpoints above remain compatible.
+app.include_router(routing_router)
 
 
 @app.get("/")
@@ -190,6 +197,50 @@ async def get_route_fog(hours: int = Query(default=24, ge=1, le=48)):
         )
 class FogPredictionRequest(BaseModel):
     observations: List[Dict[str, Any]]
+
+
+class RoadGraphScoreRequest(BaseModel):
+    graph: Dict[str, Any]
+    departure_time: str
+    vehicle_profile: Dict[str, Any] | None = None
+    scoring_config: Dict[str, Any] | None = None
+
+
+class RouteScoreRequest(BaseModel):
+    route: Dict[str, Any]
+    departure_time: str
+    vehicle_profile: Dict[str, Any] | None = None
+    scoring_config: Dict[str, Any] | None = None
+
+
+@app.post("/api/score-road-graph")
+async def score_road_graph_endpoint(request: RoadGraphScoreRequest):
+    try:
+        return await score_road_graph(
+            request.graph,
+            request.departure_time,
+            request.vehicle_profile,
+            request.scoring_config,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Road graph scoring failed: {error}")
+
+
+@app.post("/api/score-route")
+async def score_route_endpoint(request: RouteScoreRequest):
+    try:
+        return await score_route(
+            request.route,
+            request.departure_time,
+            request.vehicle_profile,
+            request.scoring_config,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Route scoring failed: {error}")
 
 
 @app.get("/api/predict-station/{station}")
