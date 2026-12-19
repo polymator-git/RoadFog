@@ -408,3 +408,26 @@ def test_chains_are_really_driven_in_one_step():
     whole, pieces = (search_route(ctx, BALANCED, UNIT, time_resolution_s=r, max_duration_s=3000.0) for r in (1e-3, 0))
     assert whole.cost == pytest.approx(pieces.cost, rel=1e-6)
     assert whole.stats.expanded < 0.6 * pieces.stats.expanded
+
+
+def test_an_unreachable_nearest_road_is_found_out_once(monkeypatch):
+    """The road nearest the origin leads nowhere. Every departure uses the next one, and only the first looks."""
+    from pathfinding.search import forecast_bound
+    graph = fork()
+    stub = [(LAT + 0.0005, LON + 0.1 * KM), (LAT + 0.0005, LON + 0.4 * KM)]
+    roads = [RoadEdge(EdgeId(900, 901, 0), haversine_m(*(Coordinate(*p) for p in stub)),
+                      tuple(Coordinate(*p) for p in stub), "primary", (99,), {"maxspeed": "60"})]
+    graph = RoadGraph([*graph.nodes.values(), RoadNode(900, *stub[0]), RoadNode(901, *stub[1])],
+                      [*graph.edges.values(), *roads])
+    ctx = context_of(graph, lambda lat, lon, m: HAZE, origin=Coordinate(LAT + 0.0005, LON + 0.2 * KM))
+    monkeypatch.setattr(SearchContext, "TRAP_CAP", 0)  # as if the dead end were a large network
+    assert ctx.origin_tiers[0][0].edge_id == EdgeId(900, 901, 0) and len(ctx.origin_tiers) > 1
+    far = lambda c: forecast_bound.out_of_reach(c, c.origin_tiers[0], c.destination_tiers[0], 3000.0)
+    assert not far(ctx)
+    costs = []
+    for minutes in (0, 10):
+        at = ctx.for_departure(DEPART + timedelta(minutes=minutes))
+        costs.append(search_route(at, BALANCED, UNIT, max_duration_s=3000.0))
+        assert costs[-1].path.status == "ok" and costs[-1].path.edges[0] == EdgeId(0, 1, 0)
+        assert far(at) and not forecast_bound.out_of_reach(at, at.origin_tiers[0], at.destination_tiers[0], 3001.0)
+    assert costs[0].cost == pytest.approx(costs[1].cost)

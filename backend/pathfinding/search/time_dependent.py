@@ -641,7 +641,8 @@ def search_route(
         for j, d in enumerate(destination_tiers)
     )
     for _, i, j in pairs:
-        if (i, j) in context.dead_pairs or context.trapped(i, j):
+        if (i, j) in context.dead_pairs or context.trapped(i, j) or forecast_bound.out_of_reach(
+                context, origin_tiers[i], destination_tiers[j], max_duration_s):
             continue
         before = dict(search.counters)
         found = search.run(origin_tiers[i], destination_tiers[j])
@@ -694,12 +695,14 @@ def tree_route(context: SearchContext, weights: ObjectiveWeights, scales: Refere
     forecast (``forecast_bound.applies``) and a weight on exposure.
     """
     began = time.perf_counter()
+    origin_tiers, destination_tiers = context.origin_tiers, context.destination_tiers
     search = _Search(context, weights, scales, math.inf, max_duration_s, 1, 0, math.inf, "avoid", 0.0, True,
                      edge_factors, 0.0)
     best = None
     for _, i, j in sorted((o[0].distance_m + d[0].distance_m, i, j) for i, o in enumerate(context.origin_tiers)
                           for j, d in enumerate(context.destination_tiers)):
-        if (i, j) in context.dead_pairs or context.trapped(i, j):
+        if (i, j) in context.dead_pairs or context.trapped(i, j) or forecast_bound.out_of_reach(
+                context, origin_tiers[i], destination_tiers[j], max_duration_s):
             continue
         for _ in range(TREE_REPAIRS + 1):
             search.banned.clear()

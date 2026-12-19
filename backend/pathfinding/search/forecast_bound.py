@@ -71,6 +71,16 @@ def _starts(chains: Chains, snaps: Sequence[Snap], share, weights: np.ndarray, e
     return np.array(list(starts), int), np.array(list(starts.values()), float)
 
 
+def _pair(origins, destinations) -> tuple:
+    return (tuple((s.edge_id, s.fraction) for s in origins), tuple((s.edge_id, s.fraction) for s in destinations))
+
+
+def out_of_reach(context, origins, destinations, horizon_s: float) -> bool:
+    """Known from an earlier bound, at any departure: even at free flow no route
+    joins these roads within ``horizon_s``."""
+    return horizon_s <= context.shared.get(("too far", *_pair(origins, destinations)), -math.inf)
+
+
 class Conditions:
     """Least exposure per second and best speed factor per road and time window.
 
@@ -139,8 +149,7 @@ class ForecastBound:
         self.known_cost = known_cost
         # Windows and conditions do not depend on the objective: every search
         # of this departure between the same snaps shares them.
-        key = (tuple((s.edge_id, s.fraction) for s in origins),
-               tuple((s.edge_id, s.fraction) for s in destinations), horizon_s)
+        key = (*_pair(origins, destinations), horizon_s)
         self.windows = context.forecast_windows.get(key)
         if self.windows is None:
             self.windows = context.forecast_windows[key] = Windows(context, origins, destinations, horizon_s)
@@ -291,6 +300,11 @@ class Windows:
         seconds = np.where(self.open, self.free, np.inf)
         slowness = np.where(self.open, 1.0, np.inf)
         reach, left = self._reach(seconds, slowness), self._left(seconds, slowness)
+        goals = [tail[chains.chain[arrays.edge_index[s.edge_id]]] for s in destinations]
+        if not np.isfinite(reach[goals]).any() and not {s.edge_id for s in origins} & {s.edge_id for s in destinations}:
+            # (Along one road no junction needs to be reached.)
+            far = ("too far", *_pair(origins, destinations))
+            shared[far] = max(horizon_s, shared.get(far, -math.inf))
         for _ in range(ROUNDS):
             enter, leave = reach[tail], horizon_s - left[head]
             closed = ~self.open | ~(enter <= leave + 2 * CLOCK_S)
