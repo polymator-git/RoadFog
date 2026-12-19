@@ -46,6 +46,8 @@ from .feasibility import FeasibilityPolicy
 from .forecast import ExposureEvaluator
 from .geo import haversine_m, validate_coordinate
 from .graph import RoadGraph
+from .memory import collector_paused
+from .prediction import PredictionExposureEvaluator
 from .schemas import Closure, Coordinate, VehicleProfile
 from .search.context import SearchContext
 from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
@@ -167,7 +169,9 @@ class GraphCache:
                 self._graphs[key] = graph
                 self._graphs.move_to_end(key)
                 while len(self._graphs) > self.capacity:
-                    self._graphs.popitem(last=False)
+                    _, evicted = self._graphs.popitem(last=False)
+                    if isinstance(evicted, RoadGraph):
+                        evicted.forget()
                 self._loading.pop(key, None)
             return graph, False
 
@@ -234,6 +238,7 @@ class RoutingEngine:
                 return graph, info, True
         return graph, info, False
 
+    @collector_paused()
     def plan(self, request: RouteRequest, exposure: ExposureEvaluator, *, cancel=None,
              travel_time: Callable[[TravelTimeProvider, ExposureEvaluator], TravelTimeProvider] | None = None,
              ) -> RoutePlan:
@@ -270,7 +275,9 @@ class RoutingEngine:
             prepare = getattr(exposure, "prepare", None)
             if prepare is not None:
                 loading = time.perf_counter()
-                prepare(graph, start, (request.latest_departure or start) + FORECAST_MARGIN)
+                limits = {"stop": cancel.is_set if cancel is not None else None, "timeout_s": left()} \
+                    if isinstance(exposure, PredictionExposureEvaluator) else {}
+                prepare(graph, start, (request.latest_departure or start) + FORECAST_MARGIN, **limits)
                 timings["forecast_s"] = round(timings.get("forecast_s", 0.0) + time.perf_counter() - loading, 3)
                 check_cancel()
             context = SearchContext(graph, policy, travel, exposure, start, request.origin,

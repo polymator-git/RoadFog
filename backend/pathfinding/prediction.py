@@ -88,6 +88,10 @@ class PredictionExposureEvaluator:
             f"@{version}" if version else "")
         self._cache: dict[tuple[int, int, int], FogPrediction | None] = {}
         self._samples: dict = {}  # (edge id, start, end) -> cells
+        self._touched: dict = {}  # edge id -> every cell it can touch, once prepared
+        self.touched_in = None    # the graph that belongs to
+        self._whole: dict = {}    # edge id -> cells of the samples of the whole road
+        self._rates: dict = {}    # (cell, slot) -> exposure per second, see ``cost_between``
         self.linear, self.exposure_floor, self.loaded = linear, 0.0, False
         self.stats = {"batches": 0, "queries": 0, "hits": 0, "misses": 0}
 
@@ -143,12 +147,24 @@ class PredictionExposureEvaluator:
         self._fetch(keys)
         return self.stats["queries"] - before
 
-    def prepare(self, graph, start: datetime, end: datetime) -> None:
+    def freshness(self) -> dict | None:
+        """The provider's account of how old the loaded forecast is, if it gives one."""
+        ask = getattr(self.provider, "freshness", None)
+        if ask is None or not self.loaded or self.touched_in is None:
+            return None
+        return ask(self._centres(graph_cells(self.touched_in, self.cell_deg)), *self._coverage)
+
+    def _centres(self, cells) -> list[Coordinate]:
+        return [Coordinate((i + 0.5) * self.cell_deg, (j + 0.5) * self.cell_deg) for i, j in cells]
+
+    def prepare(self, graph, start: datetime, end: datetime, *, stop: Callable[[], bool] | None = None,
+                timeout_s: float = math.inf) -> None:
         """Load the forecast for every road in ``graph`` over [start, end].
 
         Only for providers with their own ``prefetch``; others answer blocks
         on demand. Afterwards coverage is limited to the loaded period, so a
-        search can neither leave it nor trigger another download.
+        search can neither leave it nor trigger another download. ``stop`` and
+        ``timeout_s`` end a slow download early, with the forecast unknown.
         """
         load = getattr(self.provider, "prefetch", None)
         if not callable(load):
@@ -158,7 +174,15 @@ class PredictionExposureEvaluator:
         if last <= first:
             return  # wholly outside the forecast: every traversal is outside_horizon
         cells = graph_cells(graph, self.cell_deg)
-        load([Coordinate((i + 0.5) * self.cell_deg, (j + 0.5) * self.cell_deg) for i, j in cells], first, last)
+        self._touched, self.touched_in = edge_cells(graph, self.cell_deg), graph
+        self._whole = graph.keep("samples", (self.cell_deg, self.spacing_m), dict)
+        self._rates.clear()
+        limits = {}
+        if getattr(self.provider, "interruptible", False):
+            limits = {"stop": stop or (lambda: False), "timeout_s": timeout_s}
+        load(self._centres(cells), first, last, **limits)
+        if stop is not None and stop():
+            return
         self._coverage = (first, last)
         slots = range(math.floor((first - EPOCH).total_seconds() / self.slot_s),
                       math.floor((last - EPOCH).total_seconds() / self.slot_s) + 1)
@@ -169,22 +193,23 @@ class PredictionExposureEvaluator:
             self.exposure_floor = min((r for r in rates if r is not None), default=0.0) * (1 - 1e-9)
         self.loaded = True
 
-    def best_conditions(self, cells, first_slot: int, last_slot: int) -> tuple[float, float | None]:
-        """``(least exposure per second, highest visibility)`` forecast in
-        ``cells`` during those slots, for lower bounds. Anything unknown counts
-        as no exposure and unknown visibility (``None``). Never downloads."""
-        rate, visibility = math.inf, 0.0
-        for cell in cells:
-            for slot in range(first_slot, last_slot + 1):
-                p = self._cache.get((*cell, slot))
-                known = p is not None and p.status == "ok"
-                r = self.exposure_of(p, 1.0) if known and self.linear else None
-                rate = min(rate, 0.0 if r is None else r)
-                if not known or p.visibility_m is None:
-                    visibility = None
-                elif visibility is not None:
-                    visibility = max(visibility, p.visibility_m)
-        return (rate if math.isfinite(rate) else 0.0), visibility
+    def lattice(self, cells) -> tuple[int, np.ndarray, np.ndarray]:
+        """``(first slot, exposure per second, visibility)`` of the loaded
+        forecast, one row per cell and one column per slot, for lower bounds.
+        Anything unknown counts as no exposure and nan visibility. Never downloads."""
+        slots = [key[2] for key in self._cache]
+        first, count = min(slots, default=0), (max(slots) - min(slots) + 1 if slots else 1)
+        rates, visibility = np.zeros((len(cells), count)), np.full((len(cells), count), np.nan)
+        for row, cell in enumerate(cells):
+            for column in range(count):
+                p = self._cache.get((*cell, first + column))
+                if p is None or p.status != "ok":
+                    continue
+                rate = self.exposure_of(p, 1.0) if self.linear else None
+                rates[row, column] = 0.0 if rate is None else rate
+                if p.visibility_m is not None:
+                    visibility[row, column] = p.visibility_m
+        return first, rates, visibility
 
     def visibility_in(self, cell: tuple[int, int], slot: int) -> float | None:
         """Forecast visibility (m) in one lattice cell and time slot, if known."""
@@ -206,14 +231,23 @@ class PredictionExposureEvaluator:
             self._fetch(self._block(key))
         return self._cache.get(key)
 
+    def only_cell(self, edge: RoadEdge) -> tuple[int, int] | None:
+        """The cell that holds the whole road, if one is known to."""
+        cells = self._touched.get(edge.id)
+        return cells[0] if cells is not None and len(cells) == 1 else None
+
     def _sampled(self, edge: RoadEdge, a: float, b: float) -> tuple:
         """Cells at the midpoints of equal parts of the road from ``a`` to ``b``."""
-        key = (edge.id, a, b)
-        cells = self._samples.get(key)
+        known, key = (self._whole, edge.id) if a == 0.0 and b == 1.0 else (self._samples, (edge.id, a, b))
+        cells = known.get(key)
         if cells is None:
             samples = max(1, math.ceil((b - a) * edge.length_m / self.spacing_m))
+            only = self.only_cell(edge)
+            if only is not None:
+                cells = known[key] = (only,) * samples
+                return cells
             profile = edge_profile(edge.geometry)
-            cells = self._samples[key] = tuple(
+            cells = known[key] = tuple(
                 self.cell_of(point_at(edge.geometry, profile, a + (k + 0.5) / samples * (b - a)))
                 for k in range(samples))
         return cells
@@ -222,27 +256,44 @@ class PredictionExposureEvaluator:
 
     def evaluate(self, edge: RoadEdge, entry_time: datetime, exit_time: datetime,
                  start_fraction: float = 0.0, end_fraction: float = 1.0) -> ExposureEstimate:
-        if entry_time.utcoffset() is None or exit_time.utcoffset() is None:
+        cost, status = self.cost_between(edge, entry_time, exit_time, start_fraction, end_fraction)
+        return ExposureEstimate(cost, status, self.units, self.source)
+
+    def cost_between(self, edge: RoadEdge, entry_time: datetime, exit_time: datetime,
+                     a: float = 0.0, b: float = 1.0) -> tuple[float | None, str]:
+        """``evaluate`` as a plain ``(cost, status)``, for the inner loop of a search."""
+        if entry_time.tzinfo is None or exit_time.tzinfo is None:
             raise ValueError("timestamps must be timezone-aware")
-        if exit_time < entry_time or not 0 <= start_fraction <= end_fraction <= 1:
+        if exit_time < entry_time or not 0 <= a <= b <= 1:
             raise ValueError("invalid traversal interval")
-        if self._coverage and (entry_time < self._coverage[0] or exit_time > self._coverage[1]):
-            return ExposureEstimate(None, "outside_horizon", self.units, self.source)
-        cells = self._sampled(edge, start_fraction, end_fraction)
-        samples = len(cells)
-        duration = (exit_time - entry_time).total_seconds()
+        covered = self._coverage
+        if covered and (entry_time < covered[0] or exit_time > covered[1]):
+            return None, "outside_horizon"
+        cells = self._sampled(edge, a, b)
+        samples, slot_s = len(cells), self.slot_s
+        entered, duration = (entry_time - EPOCH).total_seconds(), (exit_time - entry_time).total_seconds()
+        share = duration / samples
         total = 0.0
-        entered, span = entry_time - EPOCH, exit_time - entry_time
-        for k, (i, j) in enumerate(cells):
-            when = entered + span * ((k + 0.5) / samples)
-            prediction = self._lookup((i, j, math.floor(when.total_seconds() / self.slot_s)))
-            cost = None if prediction is None else self.exposure_of(prediction, duration / samples)
+        for k, cell in enumerate(cells):
+            slot = math.floor((entered + duration * ((k + 0.5) / samples)) / slot_s)
+            if self.linear:
+                rate = self._rates.get((cell, slot), _UNSEEN)
+                if rate is _UNSEEN:
+                    prediction = self._lookup((*cell, slot))
+                    rate = None if prediction is None else self.exposure_of(prediction, 1.0)
+                    if prediction is not None:  # a failed download may be retried
+                        self._rates[cell, slot] = rate
+                cost = None if rate is None else rate * share
+            else:
+                prediction = self._lookup((*cell, slot))
+                cost = None if prediction is None else self.exposure_of(prediction, share)
             if cost is None:
-                return ExposureEstimate(None, "unavailable", self.units, self.source)
+                return None, "unavailable"
             total += cost
-        return ExposureEstimate(total, "ok", self.units, self.source)
+        return total, "ok"
 
 
+_UNSEEN = object()
 _cells: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # graph -> {cell_deg: cells}
 _edge_cells: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # graph -> {cell_deg: {edge id: cells}}
 

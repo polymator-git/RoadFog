@@ -6,8 +6,7 @@ searches over the same graph. A ``SearchContext`` does that work once:
 
 - snap candidates for the origin and destination (at the departure time);
 - ``TimedFeasibility``: cached feasibility, timed closures checked on entry;
-- reverse adjacency, then per destination tier two reverse Dijkstra searches
-  giving lower bounds on remaining drive seconds and metres. Any nonnegative
+- per destination tier two shortest-path trees (``arrays``) giving lower bounds on remaining drive seconds and metres. Any nonnegative
   weighted sum of the two is a valid lower bound for that objective;
 - a cache of exposure costs keyed by (edge, start, end fraction, exact entry
   time), so searches sharing a route prefix do not re-evaluate it;
@@ -24,19 +23,21 @@ Everything here is pure memoisation: results are identical with or without it.
 """
 
 import copy
-import heapq
 import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
+import numpy as np
+
 from ..feasibility import FeasibilityPolicy
 from ..forecast import ExposureEstimate, ExposureEvaluator
 from ..graph import RoadGraph
 from ..schemas import Coordinate, RoadEdge, Snap
-from ..travel_time import FreeFlowTravelTime, TravelTimeProvider, seconds_between
+from ..travel_time import FreeFlowTravelTime, TravelTimeProvider, VisibilityTravelTime, seconds_between
 from ..traversal import snap_tiers
+from .arrays import GraphArrays, snap_starts
 from .static import FeasibleView
 
 BOUND_SAFETY = 1 - 1e-9  # keeps rounding from lifting a bound above the true value
@@ -54,7 +55,12 @@ class TimedFeasibility:
         timed = [c for c in policy.closures if c.start is not None or c.end is not None]
         untimed_policy = copy.copy(policy)
         untimed_policy.closures = tuple(c for c in policy.closures if c not in timed)
-        self.static = FeasibleView(graph, untimed_policy)
+        if type(policy) is FeasibilityPolicy:
+            key = (policy.profile, untimed_policy.closures, policy.allow_destination_only, policy.allow_u_turns,
+                   policy.reject_unverifiable)
+            self.static = graph.keep("feasible", key, lambda: FeasibleView(graph, untimed_policy))
+        else:
+            self.static = FeasibleView(graph, untimed_policy)
         self.timed = bool(timed)
         self.sensitive: set[int] = set()
         if timed:
@@ -123,12 +129,17 @@ class SearchContext:
         self.timed_closures = any(c.start is not None or c.end is not None for c in policy.closures)
         self.stats = ContextStats()
         self._view: TimedFeasibility | None = None
-        self._reverse: dict[int, list] | None = None
         self._bounds: dict[tuple, tuple[dict, dict]] = {}
+        self.shared: dict = {}  # arrays that hold at every departure
         self.forecast_windows: dict = {}  # see forecast_bound; holds for this departure only
+        self.results: dict = {}  # finished searches of this departure, see ``search_route``
         self.known_paths: dict = {}  # edges -> route some search returned, at any departure
         self._exposure: dict[tuple, float | None] = {}
         self._exposure_limit = exposure_cache_limit
+        self._cost_between = getattr(exposure, "cost_between", None)
+        share = getattr(travel_time, "share", None)
+        if share is not None:
+            share(graph)
         self.dead_pairs: set[tuple[int, int]] = set()  # snap tier pairs proven unreachable
         self._trapped: dict = {}  # (origin tier, destination tier) -> proven unreachable
         # Per-edge speeds (m/s), when durations are FreeFlowTravelTime's own (not overridden).
@@ -139,8 +150,8 @@ class SearchContext:
     def for_departure(self, departure: datetime) -> "SearchContext":
         """A context for the same journey leaving at ``departure``.
 
-        Shares what does not depend on the departure: the feasibility view,
-        reverse adjacency and lower bounds (the bounds use time-invariant
+        Shares what does not depend on the departure: the feasibility view
+        and lower bounds (the bounds use time-invariant
         durations or the provider's speed ceiling, never the clock), and
         snap tiers and unreachable pairs when no closure is timed. The
         exposure cache is keyed by time since departure, so it starts empty.
@@ -148,11 +159,10 @@ class SearchContext:
         if departure.utcoffset() is None:
             raise ValueError("departure must be timezone-aware")
         self.view  # build once, then share
-        self._reverse_adjacency()
         other = copy.copy(self)  # shallow: the caches below stay shared objects
         other.start = departure.astimezone(timezone.utc)
         other.stats = ContextStats()
-        other._exposure, other.forecast_windows = {}, {}
+        other._exposure, other.forecast_windows, other.results = {}, {}, {}
         if self.timed_closures:
             other._trapped = {}  # tiers are re-snapped below
             other.origin_tiers = snap_tiers(self.graph, self.policy, self.origin, self._max_snap_m, other.start)
@@ -286,8 +296,11 @@ class SearchContext:
         except KeyError:
             pass
         self.stats.exposure_calls += 1
-        estimate: ExposureEstimate = self.exposure.evaluate(edge, self.at(t), self.at(t + seconds), a, b)
-        cost = estimate.cost if estimate.status == "ok" else None
+        if self._cost_between is not None:
+            cost, _ = self._cost_between(edge, self.at(t), self.at(t + seconds), a, b)
+        else:
+            estimate: ExposureEstimate = self.exposure.evaluate(edge, self.at(t), self.at(t + seconds), a, b)
+            cost = estimate.cost if estimate.status == "ok" else None
         if len(self._exposure) < self._exposure_limit:
             self._exposure[key] = cost
         return cost
@@ -302,92 +315,63 @@ class SearchContext:
             return fastest(edge)
         return edge.length_m / self.travel_time.max_speed_mps
 
-    def _reverse_adjacency(self) -> dict:
-        if self._reverse is None:
-            self._reverse = {}
-            for edge in self.graph.edges.values():
-                self._reverse.setdefault(edge.id.v, []).append(
-                    (edge.id.u, self._fastest_seconds(edge), edge.length_m, edge.id))
-        return self._reverse
+    def fastest_seconds(self) -> np.ndarray:
+        """``_fastest_seconds`` of every road, in ``GraphArrays`` order."""
+        if "fastest" not in self.shared:
+            arrays = GraphArrays.of(self.graph)
+            base = getattr(self.travel_time, "base", None) if not self.travel_time_invariant else self.travel_time
+            seconds = arrays.free_seconds(base) if (
+                self.travel_time_invariant or type(self.travel_time) is VisibilityTravelTime) else None
+            if seconds is None:
+                seconds = np.fromiter((self._fastest_seconds(e) for e in arrays.edges), float, len(arrays.edges))
+            self.shared["fastest"] = seconds
+        return self.shared["fastest"]
 
     def weighted_bound(self, destinations: Sequence[Snap], w_time: float, w_dist: float,
-                       factors, seconds_left: dict | None = None, horizon_s: float = math.inf) -> dict:
+                       factors, horizon_s: float = math.inf) -> dict:
         """Per node, a lower bound on the remaining cost of a search whose
         edge costs are multiplied by ``factors`` (each >= 1; missing: 1).
 
-        Reverse Dijkstra, constraints relaxed as in ``lower_bounds``, with
-        edge weight ``factor * (w_time * fastest seconds + w_dist * metres)``
+        Edge weight ``factor * (w_time * fastest seconds + w_dist * metres)``
         (exposure counted as zero). Tighter than the unpenalised bound, which
-        ignores the factors; not cached (factors differ per search).
-
-        With ``seconds_left`` (the plain time bound) and ``horizon_s``, nodes
-        whose time bound exceeds the horizon are left out: no route within
-        the horizon passes them, so every route the search may still drive
-        stays inside, and the restricted bound remains admissible.
+        ignores the factors; not cached (factors differ per search). Nodes
+        that cannot reach the destination within ``horizon_s`` are left out.
         """
         started = time.perf_counter()
-        reverse = self._reverse_adjacency()
-        restrict = seconds_left is not None and math.isfinite(horizon_s)
-        dist: dict[int, float] = {}
-        heap = []
-        for snap in destinations:
-            edge = self.graph.edges[snap.edge_id]
-            weight = w_time * self._fastest_seconds(edge) + w_dist * edge.length_m
-            heap.append((snap.fraction * weight * factors.get(edge.id, 1.0), edge.id.u))
-        heapq.heapify(heap)
-        while heap:
-            d, node = heapq.heappop(heap)
-            if node in dist:
-                continue
-            dist[node] = d
-            for u, secs, metres, eid in reverse.get(node, ()):
-                if u in dist:
-                    continue
-                if restrict:
-                    left = seconds_left.get(u)
-                    if left is None or left > horizon_s:
-                        continue
-                factor = factors.get(eid)
-                weight = w_time * secs + w_dist * metres
-                heapq.heappush(heap, (d + (weight if factor is None else weight * factor), u))
+        arrays = GraphArrays.of(self.graph)
+        weights = w_time * self.fastest_seconds() + w_dist * arrays.metres
+        for eid, factor in factors.items():
+            weights[arrays.edge_index[eid]] *= factor
+        weights[~arrays.open_edges(self.policy)] = np.inf
+        out = self._to_destination(destinations, weights)
         self.stats.weighted_bound_searches += 1
         self.stats.bound_seconds += time.perf_counter() - started
-        return {n: d * BOUND_SAFETY for n, d in dist.items()}
+        return out
+
+    def _to_destination(self, destinations: Sequence[Snap], weights: np.ndarray) -> dict:
+        arrays = GraphArrays.of(self.graph)
+        starts = snap_starts(arrays, destinations, lambda fraction: fraction, weights, arrays.tail)
+        usable = {n: c for n, c in starts.items() if math.isfinite(c)}
+        cost, _ = arrays.reverse.tree(weights, np.array(list(usable)), np.array(list(usable.values())))
+        return arrays.by_node(cost * BOUND_SAFETY)
 
     def lower_bounds(self, destinations: Sequence[Snap]) -> tuple[dict, dict]:
         """``(seconds, metres)``: per node, lower bounds on what is left to drive.
 
-        Reverse Dijkstra over every loaded edge with every constraint relaxed
-        (feasibility, turns, loops), at the fastest any edge can be driven.
-        Unreachable nodes are absent. Computed once per destination tier.
+        Over every road the vehicle may use, with the other constraints
+        relaxed (turns, loops, timed closures), at the fastest each can be
+        driven. Unreachable nodes are absent. Computed once per destination tier.
         """
         key = tuple((s.edge_id, s.fraction) for s in destinations)
         cached = self._bounds.get(key)
         if cached is not None:
             return cached
         started = time.perf_counter()
-        self._reverse_adjacency()
-
-        def dijkstra(index: int) -> dict:
-            dist: dict[int, float] = {}
-            heap = []
-            for snap in destinations:
-                edge = self.graph.edges[snap.edge_id]
-                full = (self._fastest_seconds(edge), edge.length_m)[index]
-                heap.append((snap.fraction * full, edge.id.u))
-            heapq.heapify(heap)
-            while heap:
-                d, node = heapq.heappop(heap)
-                if node in dist:
-                    continue
-                dist[node] = d
-                for entry in self._reverse.get(node, ()):
-                    if entry[0] not in dist:
-                        heapq.heappush(heap, (d + entry[1 + index], entry[0]))
-            self.stats.bound_searches += 1
-            return {n: d * BOUND_SAFETY for n, d in dist.items()}
-
-        result = (dijkstra(0), dijkstra(1))
+        arrays = GraphArrays.of(self.graph)
+        closed = ~arrays.open_edges(self.policy)
+        result = tuple(self._to_destination(destinations, np.where(closed, np.inf, w))
+                       for w in (self.fastest_seconds(), arrays.metres))
+        self.stats.bound_searches += 2
         self._bounds[key] = result
         self.stats.bound_seconds += time.perf_counter() - started
         return result

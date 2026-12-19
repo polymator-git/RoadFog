@@ -1,5 +1,6 @@
 """Directed multigraph of roads, with snapping onto edges."""
 
+from itertools import chain
 from typing import Iterable, Mapping
 
 import networkx as nx
@@ -38,6 +39,7 @@ class RoadGraph:
 
         self.metadata = dict(metadata or {})
         self._segments = None
+        self._kept: dict = {}  # see ``keep``
         self._nx = None
 
     @property
@@ -53,26 +55,48 @@ class RoadGraph:
     def out_edges(self, node_id: int) -> list[RoadEdge]:
         return self._out[node_id]
 
+    def keep(self, kind: str, key, make, limit: int = 4):
+        """``make()`` once per ``key`` and kept with the graph: for facts that
+        follow from the roads and a few settings, so that requests served by
+        the same graph share them. At most ``limit`` keys per kind, oldest out."""
+        known = self._kept.setdefault(kind, {})
+        value = known.get(key)
+        if value is None:
+            value = make()
+            while len(known) >= limit:
+                known.pop(next(iter(known)), None)
+            known[key] = value
+        return value
+
+    def forget(self) -> None:
+        """Drop what ``keep`` holds (it refers back to the graph), so that memory
+        is freed with the last user. Requests still using the graph rebuild it."""
+        self._kept = {}
+
     def _segment_arrays(self):
         if self._segments is None:
-            ids, starts, ends, offsets, totals = [], [], [], [], []
-            for edge_id in sorted(self.edges):
-                points = np.array(self.edges[edge_id].geometry, dtype=float)
-                a, b = points[:-1], points[1:]
-                delta = (b - a) * METRES_PER_DEGREE
-                delta[:, 1] *= np.cos(np.radians((a[:, 0] + b[:, 0]) / 2))
-                lengths = np.hypot(delta[:, 0], delta[:, 1])
-                ids.extend([edge_id] * len(a))
-                starts.extend(a)
-                ends.extend(b)
-                offsets.extend(np.concatenate(([0.0], np.cumsum(lengths)[:-1])))
-                totals.extend([lengths.sum()] * len(a))
+            order = sorted(self.edges)
+            lines = [self.edges[e].geometry for e in order]
+            sizes = np.fromiter((len(line) for line in lines), np.int64, len(lines))
+            points = np.fromiter(chain.from_iterable(chain.from_iterable(lines)), float, 2 * int(sizes.sum())
+                                 ).reshape(-1, 2)
+            # Consecutive points form a segment, except across two roads.
+            last = np.cumsum(sizes) - 1
+            keep = np.ones(len(points), bool)
+            keep[last] = False
+            begins = np.flatnonzero(keep)
+            starts, ends = points[begins], points[begins + 1]
+            delta = (ends - starts) * METRES_PER_DEGREE
+            delta[:, 1] *= np.cos(np.radians((starts[:, 0] + ends[:, 0]) / 2))
+            lengths = np.hypot(delta[:, 0], delta[:, 1])
+            counts = sizes - 1
+            run = np.concatenate(([0.0], np.cumsum(lengths)))  # metres driven before each segment
+            first = np.cumsum(counts) - counts
+            ids = [e for e, n in zip(order, counts.tolist()) for _ in range(n)]
             self._segments = (
-                ids,
-                np.array(starts).reshape(-1, 2),
-                np.array(ends).reshape(-1, 2),
-                np.array(offsets),
-                np.array(totals),
+                ids, starts, ends,
+                run[:-1] - np.repeat(run[first], counts),
+                np.repeat(run[first + counts] - run[first], counts),
             )
         return self._segments
 

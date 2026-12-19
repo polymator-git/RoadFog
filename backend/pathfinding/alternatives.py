@@ -13,6 +13,9 @@ bounds, exposure cache). The steps:
 3. Optional extras for diversity: the balanced search again, with the cost of
    every road already used multiplied by ``1 + penalty``; these searches use
    a lower bound that includes the penalties (``SearchContext.weighted_bound``).
+   With a loaded forecast they come from shortest-path trees instead
+   (``tree_route``): far cheaper, so more penalties are tried, until enough
+   routes differ from those already found.
    Optional Pareto search (``pareto_routes``) adds its frontier as candidates.
 4. Every candidate is replayed independently with ``evaluate_route``: it must
    be feasible at its entry times and within the detour limit, or it is
@@ -39,13 +42,14 @@ from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
 from .search.multiobjective import pareto_routes
 from .search.forecast_bound import applies
-from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
+from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route, tree_route
 
 # Limits that only act when a real forecast is loaded (see ``search_route``).
 # Light haze nearly everywhere makes thousands of routes almost equal; without
 # these a 250 km trip spends minutes ranking differences of a percent or two.
-FORECAST_TOLERANCE = {"balanced": 0.01, "lowest_exposure": 0.05, "alternative": 0.10}
+FORECAST_TOLERANCE = {"balanced": 0.01, "lowest_exposure": 0.05}
 FORECAST_MAX_LABELS = 150_000
+FORECAST_ALTERNATIVE_TRIES = 6
 TIE_BREAK = 1e-3  # weight of time in the shortest and lowest-exposure searches
 ROLE_ORDER = ("fastest", "lowest_exposure", "balanced", "shortest", "alternative", "pareto")
 
@@ -128,8 +132,12 @@ def overlap(a: RouteEvaluation, b: RouteEvaluation) -> float:
     return 1.0 if shorter <= 0 else min(1.0, shared / shorter)
 
 
-def _dominates(a: Candidate, b: Candidate, tolerance: float = 1e-6) -> bool:
-    va, vb = a.vector, b.vector
+def _dominates(a: Candidate, b: Candidate) -> bool:
+    return _beats(a.metrics, b.metrics)
+
+
+def _beats(a: RouteMetrics, b: RouteMetrics, tolerance: float = 1e-6) -> bool:
+    va, vb = (a.drive_s, a.length_m, a.exposure), (b.drive_s, b.length_m, b.exposure)
     if va[2] is None or vb[2] is None:
         return False  # unknown exposure cannot be compared
     return (all(x <= y + tolerance for x, y in zip(va, vb))
@@ -234,14 +242,42 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
     for _, r in raw:
         if r.path.status == "ok":
             used.update(r.path.edges)
-    for k in range(prefs.extra_alternatives):
+    trees = applies(context) and prefs.weights.exposure > 0 and not context.timed_closures
+    if trees and prefs.extra_alternatives:
+        started = time.perf_counter()
+        found = [r.path for _, r in raw if r.path.status == "ok"]
+        drives = {p.edges: replay(p) for p in found}
+        uses = dict.fromkeys(used, 1)
+        wanted = prefs.extra_alternatives
+        for _ in range(FORECAST_ALTERNATIVE_TRIES):
+            if budget() <= 0:
+                warnings.add("time budget exhausted before all alternatives were searched")
+                break
+            result = tree_route(context, prefs.weights, scales, max_duration_s=horizon,
+                                edge_factors={e: 1.0 + prefs.penalty * n for e, n in uses.items()})
+            if result.path.status != "ok":
+                break
+            for e in result.path.edges:
+                uses[e] = uses.get(e, 0) + 1
+            if result.path.edges in drives:
+                continue
+            drive = replay(result.path)
+            raw.append(("alternative", result))
+            if all(overlap(drive, d) <= prefs.max_overlap and not _beats(d.metrics, drive.metrics)
+                   for d in drives.values()):
+                wanted -= 1
+            drives[result.path.edges] = drive
+            if not wanted:
+                break
+        timings["alternatives_search_s"] = round(time.perf_counter() - started, 3)
+    for k in range(0 if trees else prefs.extra_alternatives):
         if budget() <= 0:
             warnings.add("time budget exhausted before all alternatives were searched")
             break
         factors = {e: 1.0 + prefs.penalty for e in used}
         result = search_route(context, prefs.weights, scales, time_resolution_s=prefs.time_resolution_s,
                               max_duration_s=horizon, timeout_s=budget(prefs.extra_timeout_s),
-                              edge_factors=factors, **limits("alternative"))
+                              edge_factors=factors)
         timings[f"alternative_{k + 1}_s"] = round(result.stats.seconds, 3)
         raw.append(("alternative", result))
         if result.path.status == "ok":

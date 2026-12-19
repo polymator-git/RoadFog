@@ -53,7 +53,7 @@ candidates and these bounds.
 import heapq
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal, Mapping, Sequence
 
@@ -69,6 +69,8 @@ from .context import SearchContext, TimedFeasibility  # noqa: F401  (re-exported
 from .static import ENTERED, GOAL, START
 
 DEFAULT_TIME_RESOLUTION_S = 60.0
+TREE_REPAIRS = 3     # see ``tree_route``
+TREE_DETOUR = 1e3    # cost factor on a road that made a tree's route infeasible
 
 UnknownExposurePolicy = Literal["avoid", "penalize"]
 
@@ -88,6 +90,7 @@ class TimeDependentStats:
     truncated: bool           # a label cap or the timeout cut the search short
     seconds: float            # search only; excludes graph loading and snapping
     tolerance: float = 0.0    # the cost may exceed the best by this share
+    gap: float | None = None  # proven with a loaded forecast: the best route costs at most this share less
 
     @property
     def exact(self) -> bool:
@@ -191,7 +194,7 @@ class _Known:
 class _Search:
     def __init__(self, context: SearchContext, weights, scales, resolution, max_duration_s,
                  max_labels_per_state, max_labels, deadline, unknown_exposure,
-                 unknown_penalty_per_s, forbid_loops, edge_factors, tolerance):
+                 unknown_penalty_per_s, forbid_loops, edge_factors, tolerance, cost_cap=math.inf):
         self.context, self.graph = context, context.graph
         self.view = context.view
         self.w_time = weights.time / scales.time_s
@@ -214,6 +217,9 @@ class _Search:
         self.truncated = False
         self.forbid_loops = forbid_loops
         self.tolerance, self.tolerated = tolerance, False
+        self.cost_cap, self.capped = cost_cap, False
+        self.banned: set[EdgeId] = set()  # roads that broke a route of the bound, see ``drivable``
+        self.least = 0.0  # no route between the snaps searched last costs less
 
     def time_key(self, t: float):
         if self.resolution == 0:
@@ -253,19 +259,80 @@ class _Search:
         for path in self.context.known_paths.values():
             if path.origin not in origins or path.destination not in destinations:
                 continue
-            g, t = 0.0, 0.0
-            for k, eid in enumerate(path.edges):
-                a = path.origin.fraction if k == 0 else 0.0
-                b = path.destination.fraction if k == len(path.edges) - 1 else 1.0
-                step = self.traverse(self.graph.edges[eid], t, a, b)
-                if step is None:
-                    break
-                g, t = g + step[0], t + step[1]
-            else:
-                if t <= self.max_duration_s and (best is None or g < best.g):
-                    best = _Known(path, g, t)
+            found = self.priced(path)
+            if found is not None and (best is None or found.g < best.g):
+                best = found
         self.counters.update(counters)
         return best
+
+    def priced(self, path: PathResult) -> "_Known | None":
+        """``path`` with its exact cost for this search; ``None`` if it is too
+        slow or crosses an unknown stretch that must be avoided."""
+        g, t, last = 0.0, 0.0, len(path.edges) - 1
+        for k, eid in enumerate(path.edges):
+            a = path.origin.fraction if k == 0 else 0.0
+            b = path.destination.fraction if k == last else 1.0
+            step = self.traverse(self.graph.edges[eid], t, a, b)
+            if step is None:
+                return None
+            g, t = g + step[0], t + step[1]
+            if t > self.max_duration_s:
+                return None
+        return _Known(path, g, t)
+
+    def drivable(self, path: PathResult) -> bool:
+        """Whether the search itself could drive ``path`` (no timed closures).
+        Otherwise the first road it may not turn into joins ``banned``."""
+        edges = [self.graph.edges[eid] for eid in path.edges]
+        passed: set[int] = set()
+        for before, after in zip(edges, edges[1:]):
+            if after.id not in {o.id for o in self.view.successors(before, None)} or (
+                    self.forbid_loops and (after.id.u in passed or _is_twin(edges[0], after))):
+                self.banned.add(after.id)
+                return False
+            passed.add(after.id.u)
+        return True
+
+    def look_ahead(self, origins: Sequence[Snap], destinations: Sequence[Snap]):
+        """``(bound, routes)``: the forecast-aware bound and the routes to beat,
+        each with its exact cost. Routes earlier searches found count unless
+        this search is penalised: then a different route is wanted."""
+        context, timed = self.context, self.view.timed
+        started = time.perf_counter()
+        # Closures may have changed since a known route was found, so not with timed ones.
+        known = None if timed else self.best_known(origins, destinations)
+        offered: list[_Known] = []
+
+        def price(route) -> float:
+            """Exact cost of a route of the bound, kept if this search could have found it."""
+            edges, start, end = route
+            path = PathResult("ok", edges, start, end)
+            found = self.priced(path) if self.drivable(path) else None
+            if found is None:
+                return math.inf
+            offered.append(found)
+            return found.g
+
+        key = None if self.edge_factors or timed else (
+            "bound", tuple((s.edge_id, s.fraction) for s in origins),
+            tuple((s.edge_id, s.fraction) for s in destinations), self.max_duration_s,
+            self.w_time, self.w_dist, self.w_exp)
+        ahead = context.forecast_windows.get(key)
+        if ahead is None:
+            ahead = forecast_bound.ForecastBound(
+                context, origins, destinations, self.w_time, self.w_dist, self.w_exp, self.edge_factors,
+                self.max_duration_s, math.inf if known is None else known.g, price=None if timed else price)
+            if key is not None:
+                context.forecast_windows[key] = ahead
+            context.stats.weighted_bound_searches += 1
+        else:
+            for route in ahead.routes.values():
+                price(route)
+        if known is not None and not self.edge_factors:
+            offered.append(known)
+        self.least = ahead.route_bound()
+        context.stats.bound_seconds += time.perf_counter() - started
+        return ahead, offered
 
     def run(self, origins: Sequence[Snap], destinations: Sequence[Snap]):
         graph, counters = self.graph, self.counters
@@ -277,24 +344,16 @@ class _Search:
         timed = self.view.timed  # timed closures need the clock time of each node pass
         # Penalised searches get a bound that includes the penalties: far
         # tighter than the plain one along the penalised roads.
-        cost_left = ahead = known = None
+        cost_left = ahead = fallback = None
         if self.w_exp and math.isfinite(self.max_duration_s) and forecast_bound.applies(self.context):
             # With a loaded forecast the bound also knows the fog ahead.
             self.tolerated = self.tolerance > 0
-            # Closures may have changed since a known route was found, so not with timed ones.
-            known = None if timed else self.best_known(origins, destinations)
-            started = time.perf_counter()
-            ahead = forecast_bound.ForecastBound(
-                self.context, origins, destinations, self.w_time, w_dist, self.w_exp, self.edge_factors,
-                self.max_duration_s, math.inf if known is None else known.g)
-            self.context.stats.weighted_bound_searches += 1
-            self.context.stats.bound_seconds += time.perf_counter() - started
+            ahead, routes = self.look_ahead(origins, destinations)
+            fallback = min(routes, key=lambda k: k.g, default=None)
         elif self.edge_factors:
-            cost_left = self.context.weighted_bound(destinations, w_left, w_dist, self.edge_factors,
-                                                    seconds_left, self.max_duration_s)
+            cost_left = self.context.weighted_bound(destinations, w_left, w_dist, self.edge_factors)
+        limit = self.cost_cap if fallback is None else min(self.cost_cap, fallback.g)
 
-        # A penalised search wants a different route, so a known one is no answer there.
-        fallback = None if self.edge_factors else known
         best: dict[tuple, _Label] = {}  # (edge, kind, time key) -> current label
         per_state: dict[tuple, int] = {}
         heap: list = []
@@ -335,8 +394,10 @@ class _Search:
             f, _, _, _, key, label = heapq.heappop(heap)
             if best.get(key) is not label:
                 continue  # superseded
-            if fallback is not None and f >= fallback.g and counters["expanded"]:
-                return fallback  # everything left costs at least as much (within the tolerance)
+            if f >= limit and counters["expanded"]:
+                # Everything left costs at least as much (within the tolerance).
+                self.capped = fallback is None or self.cost_cap < fallback.g
+                return fallback
             if ahead is not None and self.truncated:
                 return fallback  # label cap: the best route known, reported as truncated
             if label.kind == GOAL:
@@ -436,6 +497,7 @@ def search_route(
     allow_loops: bool = False,
     edge_factors: Mapping[EdgeId, float] | None = None,
     tolerance: float = 0.0,
+    cost_cap: float = math.inf,
 ) -> TimeDependentRoute:
     """Least-``J`` feasible route from the context's origin at its departure.
 
@@ -460,6 +522,10 @@ def search_route(
     the route may then cost up to that share more than the best one, before
     time buckets. Near-equal routes are common in light haze, and telling
     them apart is most of the work.
+
+    ``cost_cap``: routes that cost this much or more are of no interest. The
+    search stops once nothing cheaper is left (within the tolerance) and gives
+    the best route it knows, or status ``capped``.
     """
     graph, start = context.graph, context.start
     if not (time_resolution_s >= 0):
@@ -498,16 +564,31 @@ def search_route(
     else:
         mode, resolution = "bucketed", float(time_resolution_s)
 
+    key = (weights, scales, mode, resolution, max_duration_s, max_labels_per_state, max_labels, unknown_exposure,
+           unknown_penalty_per_s, allow_loops, tolerance, cost_cap,
+           forecast_bound.applies(context), context.exposure_floor)
+    if not edge_factors and key in context.results:
+        done = context.results[key]
+        return replace(done, stats=replace(done.stats, seconds=0.0))
+
     began = time.perf_counter()
     search = _Search(context, weights, scales, resolution, max_duration_s, max_labels_per_state,
                      max_labels, began + timeout_s, unknown_exposure, unknown_penalty_per_s or 0.0,
-                     not allow_loops, edge_factors, tolerance)
+                     not allow_loops, edge_factors, tolerance, cost_cap)
 
     def finish(path: PathResult, cost=None, arrival=None) -> TimeDependentRoute:
+        gap = None
+        if search.tolerated or search.least:
+            gap = tolerance
+            if cost is not None and (search.truncated or search.capped):
+                gap = cost / search.least - 1.0 if search.least > 0 else None
         stats = TimeDependentStats(mode, resolution, **search.counters, truncated=search.truncated,
                                    seconds=time.perf_counter() - began,
-                                   tolerance=tolerance if search.tolerated else 0.0)
-        return TimeDependentRoute(path, cost, start, arrival, stats)
+                                   tolerance=tolerance if search.tolerated else 0.0, gap=gap)
+        result = TimeDependentRoute(path, cost, start, arrival, stats)
+        if not edge_factors and not search.truncated:
+            context.results[key] = result
+        return result
 
     origin_tiers, destination_tiers = context.origin_tiers, context.destination_tiers
     if not origin_tiers:
@@ -526,7 +607,7 @@ def search_route(
         before = dict(search.counters)
         found = search.run(origin_tiers[i], destination_tiers[j])
         if found is None:
-            if search.truncated:
+            if search.truncated or search.capped:
                 break
             # With static feasibility and nothing pruned for reasons that depend on
             # the route taken, exhausting the search proves the pair unreachable.
@@ -556,5 +637,41 @@ def search_route(
         if not search.truncated:
             context.remember(path)
         return finish(path, cost, start + timedelta(seconds=arrival_s))
-    status = "truncated" if search.truncated else "no_route"
+    status = "truncated" if search.truncated else "capped" if search.capped else "no_route"
     return finish(PathResult(status, warnings=tuple(graph.metadata.get("warnings", ()))))
+
+
+def tree_route(context: SearchContext, weights: ObjectiveWeights, scales: ReferenceScales, *, max_duration_s: float,
+               edge_factors: Mapping[EdgeId, float] | None = None) -> TimeDependentRoute:
+    """A good feasible route without a search: the best one the forecast-aware
+    bound's own shortest-path trees contain, at its exact cost.
+
+    For alternatives, which need to be different and reasonable rather than
+    optimal. ``stats.gap`` says how far from optimal it can be. Needs a loaded
+    forecast (``forecast_bound.applies``) and a weight on exposure.
+    """
+    began = time.perf_counter()
+    search = _Search(context, weights, scales, math.inf, max_duration_s, 1, 0, math.inf, "avoid", 0.0, True,
+                     edge_factors, 0.0)
+    best = None
+    for _, i, j in sorted((o[0].distance_m + d[0].distance_m, i, j) for i, o in enumerate(context.origin_tiers)
+                          for j, d in enumerate(context.destination_tiers)):
+        if (i, j) in context.dead_pairs or context.trapped(i, j):
+            continue
+        for _ in range(TREE_REPAIRS + 1):
+            search.banned.clear()
+            _, routes = search.look_ahead(context.origin_tiers[i], context.destination_tiers[j])
+            best = min(routes, key=lambda k: k.g, default=None)
+            if best is not None or not search.banned:
+                break
+            # The trees ignore turn restrictions: steer round the broken turns.
+            search.edge_factors = {**search.edge_factors, **dict.fromkeys(search.banned, TREE_DETOUR)}
+        if math.isfinite(search.least):
+            break  # connected; farther roads are no better
+    stats = TimeDependentStats("trees", 0.0, **search.counters, truncated=True, seconds=time.perf_counter() - began,
+                               gap=best.g / search.least - 1.0 if best is not None and search.least > 0 else None)
+    if best is None:
+        return TimeDependentRoute(PathResult("no_route"), None, context.start, None, stats)
+    path = replace(best.path, length_m=path_length_m(context.graph, best.path.edges, best.path.origin,
+                                                     best.path.destination))
+    return TimeDependentRoute(path, best.g, context.start, context.start + timedelta(seconds=best.t), stats)

@@ -48,7 +48,7 @@ from .evaluation import RouteEvaluation, evaluate_route
 from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
 from .search.forecast_bound import ForecastBound, applies
-from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
+from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route, tree_route
 
 TOLERANCE = 1e-9  # relative slack when comparing J against a bound
 MAX_GRID = 289    # departures in one coarse grid (24 h at 5 min)
@@ -241,6 +241,9 @@ def optimise_departure(
                 + w.distance * lb_m / scales.distance_m
                 + w.exposure * least_exposure / scales.exposure)
 
+    def waited(wait: float) -> float:
+        return w.time * opts.wait_weight * wait / scales.time_s
+
     def forecast_bound(wait: float) -> float:
         """A tighter bound from the loaded forecast, worth one Dijkstra to skip a search."""
         ctx = context_at(wait)
@@ -249,9 +252,18 @@ def optimise_departure(
         if (not applies(ctx) or not w.exposure
                 or {s.edge_id for s in origins} & {s.edge_id for s in destinations}):  # a trip along one road
             return -math.inf
+        if not ctx.timed_closures:
+            # A feasible route settles which snapped roads the search will use. It
+            # reuses the bound between those, and the route may win at other departures.
+            found = tree_route(ctx, w, scales, max_duration_s=drive_cap(wait))
+            if found.path.status == "ok":
+                if consider(wait, found.path, "screened", False) is not None:
+                    add_to_library(found.path)
+                if found.stats.gap is not None:
+                    return waited(wait) + found.cost / (1.0 + found.stats.gap)
         bound = ForecastBound(ctx, origins, destinations, w.time / scales.time_s, w.distance / scales.distance_m,
                               w.exposure / scales.exposure, {}, drive_cap(wait))
-        return w.time * opts.wait_weight * wait / scales.time_s + bound.route_bound()
+        return waited(wait) + bound.route_bound()
 
     coverage = _coverage(context.exposure)
     contexts: dict[float, SearchContext] = {0.0: context}
@@ -338,7 +350,7 @@ def optimise_departure(
         ctx = context_at(wait)
         result = search_route(ctx, w, scales, time_resolution_s=opts.time_resolution_s,
                               max_duration_s=drive_cap(wait), timeout_s=budget(opts.search_timeout_s),
-                              tolerance=FORECAST_TOLERANCE)
+                              tolerance=FORECAST_TOLERANCE, cost_cap=incumbent() - waited(wait))
         counters["searches"] += 1
         searched.add(wait)
         timings[f"search_{int(wait)}s"] = round(result.stats.seconds, 3)
@@ -380,13 +392,20 @@ def optimise_departure(
                 continue
             if not search_budget_left():
                 return
-            if math.isfinite(incumbent()) and forecast_bound(wait) >= incumbent():
+            # Within the tolerance of the searches themselves: what is skipped
+            # could improve on the best departure by no more than they might miss.
+            if math.isfinite(incumbent()) and (1.0 + FORECAST_TOLERANCE) * forecast_bound(wait) >= incumbent():
                 counters["pruned"] += 1
                 searched.add(wait)
                 if known[wait].path is None:
                     known[wait] = replace(known[wait], status="pruned")
                 continue
             search_at(wait)
+            # A bound takes tens of megabytes; only the best departure needs its own again.
+            best_wait = min(known, key=lambda x: (known[x].value, x))
+            for x, ctx in contexts.items():
+                if x != best_wait:
+                    ctx.forecast_windows.clear()
 
     # 2-3. Coarse grid, screened by replaying the library (seeded with the baseline).
     library.append(fastest.path)

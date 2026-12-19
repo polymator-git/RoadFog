@@ -24,6 +24,7 @@ import numpy as np
 from .corridor import CorridorSpec, CoverageError, GraphTooLargeError
 from .geo import LocalProjection, degrees_for, haversine_m, haversine_m_array, in_rings, validate_coordinate
 from .graph import RoadGraph
+from .memory import collector_paused
 from .schemas import Coordinate, EdgeId, RoadEdge, RoadNode, TurnRestriction
 from .storage import probe
 
@@ -125,7 +126,8 @@ class RegionalGraphProvider:
         buffer = spec.buffer_m(distance)
 
         try:
-            return self._load(origin, destination, spec, buffer)
+            with collector_paused():
+                return self._load(origin, destination, spec, buffer)
         except sqlite3.OperationalError:
             # A drive that vanished mid-query surfaces as a generic I/O error.
             probe(self.path.parent)

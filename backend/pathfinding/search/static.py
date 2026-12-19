@@ -76,6 +76,7 @@ class FeasibleView:
         self.graph, self.policy, self.at = graph, policy, at
         self._edge_ok: dict[EdgeId, bool] = {}
         self._out: dict[int, list[RoadEdge]] = {}
+        self._next: dict[EdgeId, list[RoadEdge]] = {}
 
     def edge_allowed(self, edge: RoadEdge) -> bool:
         ok = self._edge_ok.get(edge.id)
@@ -94,6 +95,12 @@ class FeasibleView:
         return out
 
     def successors(self, incoming: RoadEdge) -> list[RoadEdge]:
+        onward = self._next.get(incoming.id)
+        if onward is None:
+            onward = self._next[incoming.id] = self._successors(incoming)
+        return onward
+
+    def _successors(self, incoming: RoadEdge) -> list[RoadEdge]:
         node = incoming.id.v
         candidates = self._allowed_out(node)
         if node in self.graph.restrictions_at:

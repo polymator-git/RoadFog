@@ -294,6 +294,57 @@ def test_one_download_serves_concurrent_requests(forecast):
     assert all(a.status == "ok" for batch in answers for a in batch)
 
 
+def test_requests_for_other_cells_do_not_wait_for_a_slow_download(forecast):
+    forecast.delay = 1.0
+    p = provider()
+    slow = threading.Thread(target=p.prefetch, args=([Coordinate(28, 77)], NOW, NOW))
+    slow.start()
+    time.sleep(0.1)
+    forecast.delay = 0.0
+    began = time.monotonic()
+    p.prefetch([Coordinate(29, 77)], NOW, NOW)
+    assert time.monotonic() - began < 0.5 and slow.is_alive()
+    slow.join()
+    assert sorted(points[0]["lat"] for points, _, _ in forecast.calls) == [28.05, 29.05]
+
+
+def test_a_cancelled_download_stops_and_leaves_the_service_unblamed(forecast):
+    forecast.delay = 5.0
+    p, cancel = provider(), threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    began = time.monotonic()
+    waiting = threading.Thread(target=p.prefetch, args=([Coordinate(28, 77)], NOW, NOW))
+    threading.Timer(0.05, waiting.start).start()  # another request for the same cell, not cancelled
+
+    def speed_up():
+        forecast.delay = 0.0
+    threading.Timer(0.08, speed_up).start()
+    p.prefetch([Coordinate(28, 77)], NOW, NOW, stop=cancel.is_set)
+    assert time.monotonic() - began < 1.0 and p.stats["failures"] == 0
+    waiting.join(2)
+    assert len(forecast.calls) == 2 and ask(p, NOW).status == "ok"  # the other one asked for itself
+
+
+def test_prefetch_respects_the_time_left(forecast):
+    forecast.delay = 5.0
+    p, began = provider(), time.monotonic()
+    p.prefetch([Coordinate(28, 77)], NOW, NOW, timeout_s=0.2)
+    assert time.monotonic() - began < 1.0
+    assert ask(p, NOW).status == "unavailable"
+
+
+def test_a_forecast_kept_through_an_outage_is_reported_stale(forecast):
+    place, p = [Coordinate(28, 77)], provider(ttl_s=0.0, retry_s=30.0)
+    p.prefetch(place, NOW, NOW)
+    fresh = p.freshness(place, NOW, NOW)
+    assert not fresh["stale"] and fresh["retrieved_at"] == NOW and fresh["missing_share"] == 0
+    forecast.down = True
+    p.prefetch(place, NOW, NOW)
+    assert ask(p, NOW).status == "ok" and p.freshness(place, NOW, NOW)["stale"]
+    nothing = p.freshness([Coordinate(35, 77)], NOW, NOW)
+    assert nothing["retrieved_at"] is None and nothing["missing_share"] == 1 and not nothing["stale"]
+
+
 def test_outage_is_unknown_and_not_retried_by_every_request(forecast):
     forecast.down = True
     p = provider(retry_s=0.2)
@@ -378,11 +429,11 @@ def fetch(monkeypatch, points, start, end, client):
 
 def test_weather_client_splits_dedupes_and_asks_for_the_days_needed(monkeypatch):
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    points = [{"lat": 20 + i / 100, "lon": 77.0} for i in range(230)]
+    points = [{"lat": 20 + i / 100, "lon": 77.0} for i in range(530)]
     c = Client()
     start = today + timedelta(days=4)  # the old day count, from the interval's length, stopped before this
     records = fetch(monkeypatch, points + points[:50], start, start + timedelta(hours=3), c)
-    assert [len(r["latitude"].split(",")) for r in c.requests] == [100, 100, 30]
+    assert [len(r["latitude"].split(",")) for r in c.requests] == [250, 250, 30]
     assert c.requests[0]["end_date"] == start.date().isoformat()
     assert all(r["visibility_m"] == pytest.approx(r["latitude"]) for r in records)  # answers stay with their points
     assert fetch(monkeypatch, points[:1], today + timedelta(days=40), today + timedelta(days=41), Client()) == []

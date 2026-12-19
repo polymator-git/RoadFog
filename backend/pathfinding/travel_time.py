@@ -89,6 +89,10 @@ class FreeFlowTravelTime:
         self.min_kph, self.max_kph = min_kph, max_kph
         self.max_speed_mps = max_kph / 3.6
 
+    def settings(self) -> tuple:
+        """Everything the speeds depend on besides the road."""
+        return (tuple(sorted(self.speeds_kph.items())), self.maxspeed_factor, self.min_kph, self.max_kph)
+
     def speed_kph(self, edge: RoadEdge) -> tuple[float, str]:
         """(speed, basis) where basis is ``"maxspeed"`` or ``"class_default"``."""
         legal = parse_maxspeed(edge.tags.get("maxspeed"))
@@ -165,9 +169,19 @@ class VisibilityTravelTime:
         factor = self.speed_model.factor(visibility_m)
         return 1.0 if factor is None else factor
 
+    def share(self, graph) -> None:
+        """Keep what is known about each road with the graph, for later requests."""
+        if type(self.base) is FreeFlowTravelTime and getattr(self.field, "touched_in", None) is graph:
+            self._roads = graph.keep("visibility_roads", (self.base.settings(), self.field.cell_deg, self.spacing_m),
+                                     dict)
+
     def _road(self, edge: RoadEdge):
         road = self._roads.get(edge.id)
         if road is None:
+            only = getattr(self.field, "only_cell", lambda _: None)(edge)
+            if only is not None:
+                road = self._roads[edge.id] = (self.base.speed_kph(edge)[0] / 3.6, ((1.0, only),))
+                return road
             count = max(1, math.ceil(edge.length_m / self.spacing_m))
             profile = edge_profile(edge.geometry)
             pieces: list = []
