@@ -65,9 +65,13 @@
 .route-fog {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: 1fr auto;
+  /* One width for the words on every route, so that the bars share a scale. */
+  grid-template-columns: 1fr 10.5em;
   align-items: center;
   gap: 12px;
+}
+.route-fog small {
+  text-align: right;
 }
 .exposure-bar {
   display: block;
@@ -149,4 +153,14 @@ p + .reasons {
   margin: 0;
   font-weight: 600;
   text-align: right;
+}
+
+.more-routes {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--space) * 2.5);
+  margin-top: calc(var(--space) * 3);
+}
+.more-routes p {
+  margin: 0;
 }

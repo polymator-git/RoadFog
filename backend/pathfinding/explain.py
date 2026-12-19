@@ -70,6 +70,24 @@ def _minutes(seconds: float) -> str:
     return f"{minutes // 60} h" + (f" {minutes % 60} min" if minutes % 60 else "")
 
 
+def choices(alternatives, allowed_minutes: float | None) -> dict | None:
+    """How many different routes there are and, if fewer than asked for, the actual reason."""
+    c = None if alternatives is None else alternatives.choices
+    if c is None:
+        return None
+    limit = None if allowed_minutes is None else f"{allowed_minutes:g} min"
+    message = {
+        None: None,
+        "detour_limit": f"The next different road takes {_minutes(c.next_extra_s or 0.0)} longer than the fastest"
+                        f" route, more than {'the ' + limit if limit else 'the extra driving'} you allowed.",
+        "similar_only": "The other ways found use mostly the same roads.",
+        "no_other_road": "No other through road connects these places in the area searched.",
+        "time": "The search ran out of time before it had looked at every other road.",
+    }[c.reason]
+    return {"wanted": c.wanted, "found": c.found, "reason": c.reason, "message": message,
+            "next_extra_s": None if c.next_extra_s is None else round(c.next_extra_s, 1)}
+
+
 def recommendation(plan, recommended: int | None, forecast: dict | None, slowed: bool, resolution_s: float,
                    iso) -> dict:
     """Why ``plan.routes[recommended]`` comes first, and how far to trust that."""

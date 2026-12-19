@@ -1,6 +1,6 @@
 import { hasSize, PRIORITIES, VEHICLES, type TripForm } from '../state/journeyContext'
 import type { DepartureAdvice, JourneyView, RouteView, Stretch } from './journey'
-import { clockOf, distance, duration } from './time'
+import { clockOf, distance, duration, signed } from './time'
 
 // The interface's sentences in one place, so every part says the same thing.
 // Exposure is an uncalibrated score: it is only ever compared, never turned
@@ -66,6 +66,31 @@ export function tradeOff(route: RouteView, view: JourneyView): TradeOff | null {
     arriveS: (Date.parse(route.api.arrival) - Date.parse(fastest.api.arrival)) / 1000,
     exposure: exposureChange(route.api.exposure.value, fastest.api.exposure.value, view),
     against: fastest,
+  }
+}
+
+export interface Versus {
+  /** "+20 min", "Same time" */
+  time: string
+  /** "16 km more" */
+  road: string
+  /** "5% higher exposure"; null when it cannot be compared. */
+  fog: string | null
+}
+
+/** The route against the recommended one, or against the fastest when none is recommended; null for that one itself. */
+export function versus(route: RouteView, view: JourneyView): Versus | null {
+  const base = view.routes.find((r) => r.id === view.recommendedId) ?? view.routes.find((r) => r.api.roles.includes('fastest'))
+  if (!base || base.id === route.id) return null
+  const seconds = route.api.drive_s - base.api.drive_s
+  const metres = route.api.length_m - base.api.length_m
+  const a = route.api.exposure.value
+  const b = base.api.exposure.value
+  const change = exposureChange(a, b, view)
+  return {
+    time: Math.abs(seconds) < 30 ? 'Same time' : signed(seconds, duration(seconds)),
+    road: Math.abs(metres) < 500 ? 'same distance' : `${distance(Math.abs(metres))} ${metres > 0 ? 'more' : 'less'}`,
+    fog: a === null || b === null ? null : !change ? 'much the same fog' : /(lower|higher)$/.test(change.text) ? `${change.text} exposure` : change.text,
   }
 }
 

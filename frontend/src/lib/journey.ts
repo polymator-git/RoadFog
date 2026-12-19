@@ -1,4 +1,4 @@
-import type { ApiRoute, ApiSegment, DepartureOption, ForecastInfo, OptimizeResponse, Recommendation } from '../api/types'
+import type { ApiRoute, ApiSegment, Choices, DepartureOption, ForecastInfo, OptimizeResponse, Recommendation } from '../api/types'
 import { metresBetween, nearestPlace, PLACES, type Place } from './places'
 
 // Turns an API response into what the interface draws: named routes, each split
@@ -75,6 +75,7 @@ export interface JourneyView {
   recommendation: Recommendation | null
   forecast: ForecastInfo | null
   scales: OptimizeResponse['scales']
+  choices: Choices | null
 }
 
 const ABSORB_BELOW_S = 150
@@ -234,7 +235,9 @@ function nameRoutes(routes: RouteView[]) {
   })
   const used = new Set<string>()
   for (const route of routes) {
-    if (used.has(route.name)) route.name += ', other roads'
+    const road = used.has(route.name) ? mainRoad(route, routes) : null
+    if (road && !used.has(`via ${road}`)) route.name = `via ${road}`
+    else if (used.has(route.name)) route.name += ', other roads'
     used.add(route.name)
   }
 }
@@ -283,5 +286,6 @@ export function buildJourney(response: OptimizeResponse, analysis: OptimizeRespo
     recommendation: response.recommendation ?? null,
     forecast: response.forecast ?? null,
     scales: response.scales,
+    choices: response.choices ?? null,
   }
 }

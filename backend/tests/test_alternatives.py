@@ -6,7 +6,9 @@ from pathfinding.alternatives import TIE_BREAK, Preferences, _dominates, generat
 from pathfinding.costs import DetourBounds, ObjectiveWeights
 from pathfinding.evaluation import evaluate_route
 from pathfinding.forecast import FogZone, SyntheticFogExposure
-from pathfinding.schemas import Coordinate
+from pathfinding.geo import haversine_m
+from pathfinding.graph import RoadGraph
+from pathfinding.schemas import Coordinate, EdgeId, RoadEdge, RoadNode, TurnRestriction
 from pathfinding.search.context import SearchContext
 from pathfinding.search.reference import exhaustive_time_dependent
 from pathfinding.search.static import FreeFlowTimeCost, astar
@@ -131,7 +133,8 @@ def test_random_candidates_are_verified_diverse_and_exact_where_claimed(seed):
         for b in result.candidates[:1] + rest[:i]:
             if "lowest_exposure" not in a.roles:
                 assert overlap(a.evaluation, b.evaluation) <= prefs.max_overlap + 1e-9
-            assert not _dominates(b, a)
+            if a.roles != ("alternative",):  # another road may be worse on every count, and says so
+                assert not _dominates(b, a)
     # With exact searches, lowest exposure is the true minimum within the horizon.
     lowest = by_role(result, "lowest_exposure")
     weights = ObjectiveWeights(time=TIE_BREAK, exposure=1.0)
@@ -140,3 +143,81 @@ def test_random_candidates_are_verified_diverse_and_exact_where_claimed(seed):
     assert best is not None
     found = weights.time * lowest.metrics.drive_s / result.scales.time_s + lowest.metrics.exposure / result.scales.exposure
     assert found == pytest.approx(best[0], rel=1e-9, abs=1e-9)
+
+
+# --- different roads ---
+
+def highways(*bulges, forbid=None):
+    """Roads from west to east that share only their ends; the k-th bows out by ``bulges[k]`` degrees."""
+    nodes = {1: Coordinate(28.0, 77.0), 2: Coordinate(28.0, 77.01), 3: Coordinate(28.0, 77.19), 4: Coordinate(28.0, 77.2)}
+    roads = [(1, 2, 1), (3, 4, 2)]
+    for k, bulge in enumerate(bulges):
+        a, b = 10 * (k + 1), 10 * (k + 1) + 1
+        nodes[a], nodes[b] = Coordinate(28.0 + bulge, 77.06), Coordinate(28.0 + bulge, 77.14)
+        roads += [(2, a, 100 + k), (a, b, 100 + k), (b, 3, 100 + k)]
+    edges = []
+    for u, v, way in roads:
+        length = haversine_m(nodes[u], nodes[v])
+        edges += [RoadEdge(EdgeId(a, b, 0), length, (nodes[a], nodes[b]), "primary", (way,), {"name": f"Road {way}"})
+                  for a, b in ((u, v), (v, u))]
+    turns = [] if forbid is None else [TurnRestriction("no", 1, 2, forbid, "no_left_turn", frozenset(), None)]
+    return RoadGraph([RoadNode(n, *c, {}) for n, c in nodes.items()], edges, turns)
+
+
+def drive_highways(graph, minutes=60.0, **options):
+    fog = SyntheticFogExposure([FogZone(Coordinate(28.0, 77.1), 60_000.0, 1.0, None, None)])  # everywhere
+    context = SearchContext(graph, CAR, FREE, fog, DEPART, Coordinate(28.0, 77.002), Coordinate(28.0, 77.198))
+    return generate_alternatives(context, Preferences(time_resolution_s=0, detour=DetourBounds(max_extra_s=60 * minutes),
+                                                      **options))
+
+
+def ways(candidate):
+    return {e.u // 10 for e in candidate.path.edges if e.u >= 10}
+
+
+def test_slower_longer_foggier_roads_are_still_offered_when_they_are_different():
+    result = drive_highways(highways(0.0, 0.02, -0.04, 0.2))
+    assert [ways(c) for c in result.candidates] == [{1}, {2}, {3}]
+    fastest, *others = result.candidates
+    for c in others:
+        assert c.roles == ("alternative",) and c.evaluation.valid and _dominates(fastest, c)
+        assert overlap(c.evaluation, fastest.evaluation) < 0.2
+    assert (result.choices.wanted, result.choices.found, result.choices.reason) == (3, 3, None)
+
+
+def test_the_detour_limit_is_named_with_what_it_would_take():
+    graph = highways(0.0, 0.2)
+    short = drive_highways(graph, minutes=10)
+    assert len(short.candidates) == 1 and short.choices.reason == "detour_limit"
+    assert short.choices.next_extra_s > 600
+    assert any("exceeds the detour limit" in r.reason for r in short.rejected)
+    enough = drive_highways(graph, minutes=short.choices.next_extra_s / 60 + 0.01)
+    assert [ways(c) for c in enough.candidates] == [{1}, {2}]
+    assert enough.candidates[1].extra_s == pytest.approx(short.choices.next_extra_s)
+
+
+def test_one_road_only_and_near_repeats_are_told_apart():
+    assert drive_highways(highways(0.0)).choices.reason == "no_other_road"
+    alike = drive_highways(highways(0.0, 0.02), max_overlap=0.05)  # the shared ends alone are more than that
+    assert len(alike.candidates) == 1 and alike.choices.reason == "similar_only"
+
+
+def test_a_forbidden_turn_is_never_proposed():
+    result = drive_highways(highways(0.0, 0.02, -0.04, forbid=101))
+    assert [ways(c) for c in result.candidates] == [{1}, {3}]
+    assert all(c.evaluation.valid for c in result.candidates)
+
+
+def test_at_most_max_routes_and_the_best_stay():
+    graph = highways(0.0, 0.02, -0.03, 0.035)
+    assert len(drive_highways(graph, extra_alternatives=5).candidates) == 4
+    three = drive_highways(graph, extra_alternatives=5, max_routes=3)
+    assert len(three.candidates) == 3 and "fastest" in three.candidates[0].roles
+    assert three.choices.reason is None
+    one = drive_highways(graph, max_routes=1)
+    assert len(one.candidates) == 1 and "fastest" in one.candidates[0].roles
+
+
+def test_no_extras_asked_for_means_no_reason_given():
+    result = drive_highways(highways(0.0, 0.02), extra_alternatives=0)
+    assert len(result.candidates) == 1 and result.choices.reason is None

@@ -40,6 +40,7 @@ export interface OptimizeRequest {
   exposure?: { model?: string; patches?: FogPatch[]; coverage_hours?: number }
   options: {
     alternatives: number
+    max_routes?: number
     time_budget_s: number
     time_resolution_s: number
     departure_step_minutes?: number
@@ -102,6 +103,16 @@ export interface ForecastInfo {
   valid_to: string
 }
 
+/** How many really different routes there are and, if fewer than wanted, why. */
+export interface Choices {
+  wanted: number
+  found: number
+  reason: 'detour_limit' | 'similar_only' | 'no_other_road' | 'time' | null
+  message: string | null
+  /** With `detour_limit`: extra driving the next different road would take. */
+  next_extra_s: number | null
+}
+
 export interface ApiRoute {
   id: string
   roles: RouteRole[]
@@ -130,6 +141,13 @@ export interface ApiRoute {
     arrival_change_s: number
     exposure_change: number | null
     exposure_change_ratio: number | null
+  }
+  vs_recommended?: {
+    extra_drive_s: number
+    extra_m: number
+    exposure_change: number | null
+    exposure_change_ratio: number | null
+    shared_road_ratio: number
   }
 }
 
@@ -161,6 +179,7 @@ export interface OptimizeResponse {
     leave_now: DepartureOption | null
     options: DepartureOption[]
   } | null
+  choices?: Choices | null
   rejected: { role: string; reason: string }[]
   scales: { time_s: number; distance_m: number; exposure: number } | null
   provenance: { exposure: { model: string; source: string; units: string; synthetic: boolean } }

@@ -50,7 +50,8 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_val
 from .algorithms import ALGORITHM_REGISTRY
 from .corridor import CoverageError, GraphTooLargeError
 from .costs import DetourBounds, ObjectiveWeights
-from .explain import fog_stretches, recommendation
+from .alternatives import overlap
+from .explain import choices, fog_stretches, recommendation
 from .forecast import ExposureEvaluator, FogZone, SyntheticFogExposure
 from .optimizer import FORECAST_MARGIN, PlanCancelled, RouteRequest, RoutingEngine, RoutePlan
 from .geo import edge_profile, point_at
@@ -140,6 +141,8 @@ class ClosureIn(BaseModel):
 
 class OptionsIn(BaseModel):
     alternatives: int = Field(default=2, ge=0, le=5, description="extra diverse routes beyond the fixed roles")
+    max_routes: int | None = Field(default=None, ge=1, le=10,
+                                   description="most routes to return; the best ones on different roads stay")
     pareto: bool = False
     time_budget_s: float = Field(default=30.0, ge=1, le=120)
     time_resolution_s: float = Field(default=60.0, ge=0, le=900, description="arrival-time bucket of the search;"
@@ -545,6 +548,23 @@ def _departure_json(plan: RoutePlan, zone):
     }
 
 
+def _compare(routes: list[dict], plan: RoutePlan, recommended: str | None) -> None:
+    """What every other route costs and gains against the recommended one, in place."""
+    if recommended is None:
+        return
+    best = plan.routes[int(recommended[1:])].candidate
+    for out, scored in zip(routes, plan.routes):
+        m, b = scored.candidate.metrics, best.metrics
+        if scored.candidate is best:
+            continue
+        change = None if m.exposure is None or b.exposure is None else m.exposure - b.exposure
+        out["vs_recommended"] = {
+            "extra_drive_s": _round(m.drive_s - b.drive_s), "extra_m": _round(m.length_m - b.length_m),
+            "exposure_change": _round(change, 2),
+            "exposure_change_ratio": _round(change / b.exposure, 3) if change is not None and b.exposure else None,
+            "shared_road_ratio": _round(overlap(scored.candidate.evaluation, best.evaluation), 3)}
+
+
 def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: ExposureEvaluator, synthetic: bool,
                   zone, start: datetime, model: str, resolution_s: float) -> dict:
     opts = request.options
@@ -558,6 +578,7 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
     chosen = [r for r, s in zip(routes, plan.routes) if "leave_now" not in s.roles]
     rankable = [r for r in chosen if r["objective"]["rankable"]]
     recommended = min(rankable, key=lambda r: r["objective"]["value"])["id"] if rankable else None
+    _compare(routes, plan, recommended)
     graph_meta = plan.graph.metadata if plan.graph is not None else {}
     alternatives = plan.alternatives
     travel_time = plan.routes[0].candidate.evaluation.travel_time_source if plan.routes else None
@@ -577,6 +598,7 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
         "forecast": forecast,
         "routes": routes,
         "departure_optimisation": _departure_json(plan, zone),
+        "choices": choices(alternatives, request.preferences.max_extra_minutes),
         "rejected": [{"role": r.role, "reason": r.reason} for r in alternatives.rejected] if alternatives else [],
         "scales": plan.scales.__dict__ if plan.scales else None,
         "horizon_s": _round(alternatives.horizon_s) if alternatives else None,
@@ -609,7 +631,7 @@ def to_engine_request(body: OptimizeRouteRequest, start: datetime) -> RouteReque
                             p.max_extra_ratio),
         wait_weight=p.wait_weight, exposure_ref=p.exposure_ref,
         profile=VehicleProfile(**body.vehicle.model_dump()), closures=closures,
-        extra_alternatives=o.alternatives, pareto=o.pareto, time_resolution_s=o.time_resolution_s,
+        extra_alternatives=o.alternatives, max_routes=o.max_routes, pareto=o.pareto, time_resolution_s=o.time_resolution_s,
         departure_step_s=o.departure_step_minutes * 60, departure_refine_s=o.departure_refine_minutes * 60,
         max_departure_searches=o.max_departure_searches, time_budget_s=o.time_budget_s)
 

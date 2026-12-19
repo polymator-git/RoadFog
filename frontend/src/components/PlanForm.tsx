@@ -113,8 +113,8 @@ export function Preferences() {
         <PriorityField />
         <Choice
           legend="Extra driving you would accept"
-          options={DETOURS.map((m) => ({ value: m, label: `${m} min` }))}
-          value={form.detourMinutes as (typeof DETOURS)[number]}
+          options={[...new Set([...DETOURS, form.detourMinutes])].map((m) => ({ value: m, label: `${m} min` }))}
+          value={form.detourMinutes}
           onChange={(detourMinutes) => update({ detourMinutes })}
         />
         {form.when === 'flexible' && (

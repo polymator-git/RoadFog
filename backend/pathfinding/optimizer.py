@@ -80,6 +80,7 @@ class RouteRequest:
     profile: VehicleProfile = VehicleProfile()
     closures: tuple[Closure, ...] = ()
     extra_alternatives: int = 2
+    max_routes: int | None = None
     pareto: bool = False
     time_resolution_s: float = DEFAULT_TIME_RESOLUTION_S
     departure_step_s: float = 1800.0
@@ -107,6 +108,8 @@ class RouteRequest:
             raise ValueError("max_snap_m must be in (0, 2000]")
         if self.extra_alternatives < 0 or self.extra_alternatives > 5:
             raise ValueError("extra_alternatives must be 0..5")
+        if self.max_routes is not None and self.max_routes < 1:
+            raise ValueError("max_routes must be positive")
         if haversine_m(self.origin, self.destination) < 1.0:
             raise ValueError("origin and destination coincide")
 
@@ -329,8 +332,9 @@ class RoutingEngine:
             weights=request.weights, detour=request.detour,
             exposure_ref=scales.exposure if scales else request.exposure_ref,
             time_resolution_s=request.time_resolution_s, extra_alternatives=request.extra_alternatives,
+            max_routes=request.max_routes,
             pareto=request.pareto, pareto_resolution_s=request.time_resolution_s,
-            search_timeout_s=max(1.0, left()), extra_timeout_s=max(1.0, 0.25 * left()),
+            search_timeout_s=max(1.0, left()),
             total_timeout_s=max(1.0, left()))
         chosen_context = context if chosen == start else context.for_departure(chosen)
         alternatives = generate_alternatives(chosen_context, prefs)

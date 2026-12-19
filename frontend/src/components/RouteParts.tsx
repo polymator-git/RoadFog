@@ -1,8 +1,8 @@
-import { adviceText, exposureShort, fogLengthText, peakExposure, forecastText, reasonText, score, tradeOff, visibilityText, whereText } from '../lib/describe'
+import { adviceText, exposureShort, fogLengthText, peakExposure, forecastText, reasonText, score, versus, visibilityText, whereText } from '../lib/describe'
 import { isFog, type RouteView } from '../lib/journey'
-import { clockOf, distance, duration, plusSeconds, signed } from '../lib/time'
+import { clockOf, distance, duration, plusSeconds } from '../lib/time'
 import { useMedia, WIDE } from '../lib/useMedia'
-import { useJourney } from '../state/journeyContext'
+import { detourFor, useJourney } from '../state/journeyContext'
 import { DepartureChart } from './DepartureChart'
 import { LevelMark } from './FogStrip'
 import './results.css'
@@ -27,7 +27,7 @@ export function RouteList() {
   return (
     <div className="routes" role="radiogroup" aria-label="Routes">
       {view.routes.map((route) => {
-        const cost = tradeOff(route, view)
+        const other = versus(route, view)
         return (
           <label key={route.id} className="route">
             <input type="radio" name="route" checked={route.id === selectedId} onChange={() => select(route.id)} />
@@ -35,19 +35,38 @@ export function RouteList() {
               <b>{route.title}</b>
               <small>
                 {route.name}, {distance(route.api.length_m)}
+                {other && ` (${other.road})`}
               </small>
             </span>
             <span className="route-time">
               <b>{duration(route.api.drive_s)}</b>
-              <small>{cost ? `${signed(cost.driveS, duration(cost.driveS))}, arrive ${clockOf(route.api.arrival)}` : `Arrive ${clockOf(route.api.arrival)}`}</small>
+              <small>{other ? `${other.time}, arrive ${clockOf(route.api.arrival)}` : `Arrive ${clockOf(route.api.arrival)}`}</small>
             </span>
             <span className="route-fog">
               <ExposureBar route={route} peak={peak} />
-              <small>{exposureShort(route, view)}</small>
+              <small>{other?.fog ?? exposureShort(route, view)}</small>
             </span>
           </label>
         )
       })}
+    </div>
+  )
+}
+
+/** Why there are no more routes to compare, and the one thing that would change it. */
+export function MoreRoutes() {
+  const { view, trip, replan } = useJourney()
+  const choices = view?.choices
+  if (!choices?.reason || !choices.message) return null
+  const wider = choices.reason === 'detour_limit' && choices.next_extra_s !== null ? detourFor(choices.next_extra_s) : null
+  return (
+    <div className="more-routes">
+      <p className="quiet">{choices.message}</p>
+      {wider !== null && wider > trip.detourMinutes && (
+        <button type="button" className="second-button" onClick={() => replan({ detourMinutes: wider })}>
+          Allow up to {duration(wider * 60)} extra
+        </button>
+      )}
     </div>
   )
 }

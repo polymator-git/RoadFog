@@ -7,7 +7,7 @@ import { useJourney } from '../state/journeyContext'
 import { FogStrip } from './FogStrip'
 import { Icon } from './Icon'
 import { Preferences, WhenFields } from './PlanForm'
-import { DepartureSection, FogSections, RouteDetails, RouteList, WhyThisRoute } from './RouteParts'
+import { DepartureSection, FogSections, MoreRoutes, RouteDetails, RouteList, WhyThisRoute } from './RouteParts'
 import { DataNotice } from './Status'
 
 // What the sheet, or the panel on wide screens, holds at each step. Colour
@@ -114,6 +114,7 @@ export function Details() {
       <section className="block">
         {view.routes.length > 1 ? <h2>Compare routes</h2> : <h2>One route fits</h2>}
         <RouteList />
+        <MoreRoutes />
       </section>
       <WhyThisRoute />
       <div id="departure" className="block">

@@ -10,23 +10,27 @@ bounds, exposure cache). The steps:
    tie-break). When the balanced route has exactly zero exposure and the
    weights make that provably sufficient (see ``_balanced_is_lowest``), it
    is also the lowest-exposure route and that search is skipped.
-3. Optional extras for diversity: the balanced search again, with the cost of
-   every road already used multiplied by ``1 + penalty``; these searches use
-   a lower bound that includes the penalties (``SearchContext.weighted_bound``).
-   With a loaded forecast they come from shortest-path trees instead
-   (``tree_route``): far cheaper, so more penalties are tried, until enough
-   routes differ from those already found.
    Optional Pareto search (``pareto_routes``) adds its frontier as candidates.
-4. Every candidate is replayed independently with ``evaluate_route``: it must
+3. Every candidate is replayed independently with ``evaluate_route``: it must
    be feasible at its entry times and within the detour limit, or it is
    rejected. Its reported metrics come from the replay, not from the search.
-5. Candidates driving the same roads are merged (roles combined). One that
+4. Candidates driving the same roads are merged (roles combined). One that
    overlaps an accepted route by more than ``max_overlap`` of the shorter
    route's length, or is dominated on (time, distance, exposure) by one, is
    rejected with the reason recorded. The lowest-exposure route is exempt from
    the overlap filter, and so is a balanced route that scores over 1% better
    than the one it overlaps. A dominated lowest-exposure route passes its
    role to the dominating one.
+5. Extras on different roads (``search.plateaus``): locally best roads between
+   the two ends, replayed like the rest. They must fit the detour limit and
+   overlap no accepted route by more than ``max_overlap``; among those, cheap
+   ones on roads not used yet come first. They are *not* held to dominance: a
+   second highway is usually slower, longer and a little foggier than the
+   first, and it is still the choice somebody wants when the first is closed,
+   tolled or disliked. Its cost is reported next to it.
+6. ``Choices`` says how many were wanted and found and, when there are fewer,
+   why: the detour limit (and by how much), only near-identical roads, no
+   other road at all, or no time left.
 
 This is a candidate generator. Weighted searches find supported points of the
 trade-off only, and the default 60 s time buckets are approximate; neither
@@ -44,14 +48,19 @@ from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
 from .search.multiobjective import pareto_routes
 from .search.forecast_bound import applies
-from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route, tree_route
+from .search.plateaus import plateaus_between
+from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
 
 # Limits that only act when a real forecast is loaded (see ``search_route``).
 # Light haze nearly everywhere makes thousands of routes almost equal; without
 # these a 250 km trip spends minutes ranking differences of a percent or two.
 FORECAST_TOLERANCE = {"balanced": 0.01, "lowest_exposure": 0.05}
 FORECAST_MAX_LABELS = 600_000
-FORECAST_ALTERNATIVE_TRIES = 6
+MAX_REPLAYS = 48       # proposals for different roads looked at
+BANNED_TURN_ROUNDS = 2  # times the trees are grown again without roads entered by a forbidden turn
+OVERLAP_COST = 0.5     # sharing every road with a known route costs as much as a score this share worse
+LOOK_BEYOND = 1.75     # times the fastest drive, or
+LOOK_BEYOND_S = 7200.0 # this much longer: where to look for roads the detour limit leaves out
 SIMILAR_SCORE = 0.01  # a balanced route this much better than one it overlaps is kept
 TIE_BREAK = 1e-3  # weight of time in the shortest and lowest-exposure searches
 ROLE_ORDER = ("fastest", "lowest_exposure", "balanced", "shortest", "alternative", "pareto")
@@ -65,18 +74,17 @@ class Preferences:
     time_resolution_s: float = DEFAULT_TIME_RESOLUTION_S
     max_overlap: float = 0.8            # share of the shorter route's length
     extra_alternatives: int = 2
-    penalty: float = 0.5                # cost factor 1 + penalty on roads already used
+    max_routes: int | None = None       # of everything together; default: no limit
     pareto: bool = False
     pareto_resolution_s: float = DEFAULT_TIME_RESOLUTION_S
     search_timeout_s: float = 60.0
-    extra_timeout_s: float = 15.0       # penalised searches have looser bounds; cap them harder
     total_timeout_s: float = 180.0
 
     def __post_init__(self):
         if not 0 < self.max_overlap <= 1:
             raise ValueError("max_overlap must be in (0, 1]")
-        if self.penalty <= 0 or self.extra_alternatives < 0:
-            raise ValueError("penalty must be positive and extra_alternatives nonnegative")
+        if self.extra_alternatives < 0 or (self.max_routes is not None and self.max_routes < 1):
+            raise ValueError("extra_alternatives must be nonnegative and max_routes positive")
         if self.detour.max_extra_s is None and self.detour.max_extra_ratio is None:
             raise ValueError("a detour bound is required (it bounds the time-dependent search)")
 
@@ -113,6 +121,15 @@ class Rejection:
 
 
 @dataclass(frozen=True)
+class Choices:
+    """How many really different routes there are, and why not more."""
+    wanted: int
+    found: int
+    reason: str | None = None            # detour_limit | similar_only | no_other_road | time | None: enough
+    next_extra_s: float | None = None    # detour_limit: extra driving the next different road needs
+
+
+@dataclass(frozen=True)
 class AlternativesResult:
     status: str                          # ok | no_route | origin_snap_failed | ...
     candidates: tuple[Candidate, ...]    # fastest first
@@ -121,6 +138,7 @@ class AlternativesResult:
     horizon_s: float | None
     timings: dict = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    choices: Choices | None = None
 
 
 def overlap(a: RouteEvaluation, b: RouteEvaluation) -> float:
@@ -170,6 +188,114 @@ def _balanced_is_lowest(result, weights: ObjectiveWeights, replay) -> bool:
     if weights.distance != 0 or weights.exposure * TIE_BREAK > weights.time:
         return False
     return replay(result.path).metrics.exposure == 0
+
+
+def _distinct(routes: list[Candidate], max_overlap: float) -> list[Candidate]:
+    """``routes`` without those that mostly repeat an earlier one."""
+    out: list[Candidate] = []
+    for c in routes:
+        if all(overlap(c.evaluation, k.evaluation) <= max_overlap for k in out):
+            out.append(c)
+    return out
+
+
+def _most_useful(kept: list[Candidate], limit: int, max_overlap: float) -> tuple[list[Candidate], list[Candidate]]:
+    """The best-scoring route, the fastest, then different roads before near repeats; in the given order."""
+    best = min(kept, key=lambda c: c.objective.value if c.objective.rankable else float("inf"))
+    first = [best, *(c for c in kept if "fastest" in c.roles and c is not best)]
+    rest = [c for c in kept if c not in first]
+    different = [c for c in _distinct(first + rest, max_overlap) if c not in first]
+    chosen = (first + different + [c for c in rest if c not in different])[:limit]
+    return [c for c in kept if c in chosen], [c for c in kept if c not in chosen]
+
+
+def _forbidden_turns(context: SearchContext, path: PathResult) -> set[EdgeId]:
+    edges = [context.graph.edges[e] for e in path.edges]
+    static = context.view.static
+    return {b.id for a, b in zip(edges, edges[1:]) if b.id not in {o.id for o in static.successors(a)}}
+
+
+def _different_roads(context, prefs: Preferences, kept: list[Candidate], wanted: int, horizon: float,
+                     base: RouteMetrics, scales: ReferenceScales, replay, budget, rejected: list[Rejection],
+                     ) -> tuple[list[Candidate], Choices]:
+    """Up to ``wanted`` routes on other roads than ``kept``, and what stands in the way of more."""
+    target = len(_distinct(kept, prefs.max_overlap)) + wanted
+    if not wanted:
+        return [], Choices(target, target)
+    began = time.perf_counter()
+    fits: list[Candidate] = []
+    beyond: list[tuple[float, RouteEvaluation]] = []
+    known = {c.path.edges for c in kept}
+    banned: set[EdgeId] = set()
+    out_of_time = False
+    look = max(horizon, LOOK_BEYOND * base.drive_s, base.drive_s + LOOK_BEYOND_S)
+    for _ in range(BANNED_TURN_ROUNDS + 1):
+        if budget() <= 0:
+            out_of_time = True
+            break
+        plateaus = plateaus_between(context, banned)
+        if plateaus is None:
+            break
+        broken: set[EdgeId] = set()
+        for proposal in plateaus.proposals(look)[:MAX_REPLAYS]:
+            if budget() <= 0:
+                out_of_time = True
+                break
+            if proposal.path.edges in known:
+                continue
+            known.add(proposal.path.edges)
+            turns = _forbidden_turns(context, proposal.path)
+            if turns:
+                broken |= turns
+                continue
+            drive = replay(proposal.path)
+            if drive.problems:
+                rejected.append(Rejection("alternative", f"failed verification: {drive.problems[0]}", drive.metrics))
+            elif drive.metrics.drive_s > horizon + 1e-6:
+                beyond.append((drive.metrics.drive_s - base.drive_s, drive))
+            else:
+                fits.append(Candidate(("alternative",), proposal.path, drive,
+                                      objective(drive.metrics, prefs.weights, scales), True, 0.0))
+        if not broken or out_of_time:
+            break
+        banned |= broken
+
+    seconds = time.perf_counter() - began
+    taken: list[Candidate] = []
+    best = min((c.objective.value for c in kept if c.objective.rankable), default=None)
+
+    def closeness(c: Candidate) -> float:
+        return max(overlap(c.evaluation, k.evaluation) for k in (*kept, *taken))
+
+    def price(c: Candidate, shared: float) -> float:
+        # Without a comparable score (unknown fog), extra driving decides.
+        worse = c.objective.value / best - 1.0 if c.objective.rankable and best else c.metrics.drive_s / base.drive_s - 1.0
+        return worse + OVERLAP_COST * shared
+
+    near: dict[int, float] = {id(c): closeness(c) for c in fits}
+    while len(taken) < wanted:
+        options = [c for c in fits if near[id(c)] <= prefs.max_overlap]
+        if not options:
+            break
+        pick = min(options, key=lambda c: price(c, near[id(c)]))
+        fits.remove(pick)
+        taken.append(replace(pick, search_s=seconds))
+        for c in fits:
+            near[id(c)] = max(near[id(c)], overlap(c.evaluation, pick.evaluation))
+    for c in fits:
+        rejected.append(Rejection("alternative", f"{near[id(c)]:.0%} overlap with a route already chosen"
+                                  if near[id(c)] > prefs.max_overlap else "other different roads were better",
+                                  c.metrics))
+    found = target - wanted + len(taken)
+    if len(taken) == wanted:
+        return taken, Choices(target, found)
+    new = [extra for extra, drive in beyond
+           if all(overlap(drive, k.evaluation) <= prefs.max_overlap for k in (*kept, *taken))]
+    for extra in sorted(new)[:3]:
+        rejected.append(Rejection("alternative", f"exceeds the detour limit: {extra / 60:.0f} min longer than the"
+                                  " fastest route"))
+    reason = "time" if out_of_time else "detour_limit" if new else "similar_only" if fits or beyond else "no_other_road"
+    return taken, Choices(target, found, reason, min(new) if new and not out_of_time else None)
 
 
 def generate_alternatives(context: SearchContext, preferences: Preferences = Preferences()) -> AlternativesResult:
@@ -241,52 +367,6 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
         done[role] = result
     raw.extend((role, done[role]) for role, _ in profiles)
 
-    # 3. Penalty-based extras steer away from roads already used.
-    used: set[EdgeId] = set()
-    for _, r in raw:
-        if r.path.status == "ok":
-            used.update(r.path.edges)
-    trees = applies(context) and prefs.weights.exposure > 0 and not context.timed_closures
-    if trees and prefs.extra_alternatives:
-        started = time.perf_counter()
-        found = [r.path for _, r in raw if r.path.status == "ok"]
-        drives = {p.edges: replay(p) for p in found}
-        uses = dict.fromkeys(used, 1)
-        wanted = prefs.extra_alternatives
-        for _ in range(FORECAST_ALTERNATIVE_TRIES):
-            if budget() <= 0:
-                warnings.add("time budget exhausted before all alternatives were searched")
-                break
-            result = tree_route(context, prefs.weights, scales, max_duration_s=horizon,
-                                edge_factors={e: 1.0 + prefs.penalty * n for e, n in uses.items()})
-            if result.path.status != "ok":
-                break
-            for e in result.path.edges:
-                uses[e] = uses.get(e, 0) + 1
-            if result.path.edges in drives:
-                continue
-            drive = replay(result.path)
-            raw.append(("alternative", result))
-            if all(overlap(drive, d) <= prefs.max_overlap and not _beats(d.metrics, drive.metrics)
-                   for d in drives.values()):
-                wanted -= 1
-            drives[result.path.edges] = drive
-            if not wanted:
-                break
-        timings["alternatives_search_s"] = round(time.perf_counter() - started, 3)
-    for k in range(0 if trees else prefs.extra_alternatives):
-        if budget() <= 0:
-            warnings.add("time budget exhausted before all alternatives were searched")
-            break
-        factors = {e: 1.0 + prefs.penalty for e in used}
-        result = search_route(context, prefs.weights, scales, time_resolution_s=prefs.time_resolution_s,
-                              max_duration_s=horizon, timeout_s=budget(prefs.extra_timeout_s),
-                              edge_factors=factors)
-        timings[f"alternative_{k + 1}_s"] = round(result.stats.seconds, 3)
-        raw.append(("alternative", result))
-        if result.path.status == "ok":
-            used.update(result.path.edges)
-
     pareto_paths = []
     if prefs.pareto and budget() > 0:
         front = pareto_routes(context, max_duration_s=horizon, time_resolution_s=prefs.pareto_resolution_s,
@@ -295,7 +375,7 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
         warnings.update(w for w in front.warnings if "Pareto" in w)
         pareto_paths = [(r.path, not front.stats.exact) for r in front.routes]
 
-    # 4. Independent verification.
+    # 3. Independent verification.
     verified: list[Candidate] = []
 
     def add(role: str, path: PathResult, approximate: bool, seconds: float, gap: float | None = None) -> None:
@@ -319,7 +399,7 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
     for path, approximate in pareto_paths:
         add("pareto", path, approximate, 0.0)
 
-    # 5. Merge identical routes, then filter by dominance and overlap.
+    # 4. Merge identical routes, then filter by dominance and overlap.
     accepted: list[Candidate] = []
     for cand in verified:
         twin = next((i for i, a in enumerate(accepted) if a.path.edges == cand.path.edges), None)
@@ -358,6 +438,23 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
                 continue
         kept.append(cand)
 
+    # 5. Different roads. 6. Why there are no more.
+    started = time.perf_counter()
+    wanted = prefs.extra_alternatives
+    if prefs.max_routes is not None:
+        wanted = min(wanted, prefs.max_routes - len(_distinct(kept, prefs.max_overlap)))
+    extras, choices = _different_roads(context, prefs, kept, max(0, wanted), horizon, base, scales, replay, budget,
+                                       rejected)
+    kept += extras
+    if prefs.extra_alternatives:
+        timings["alternatives_search_s"] = round(time.perf_counter() - started, 3)
+        if choices.reason == "time":
+            warnings.add("time budget exhausted before all alternatives were searched")
+    if prefs.max_routes is not None and len(kept) > prefs.max_routes:
+        kept, dropped = _most_useful(kept, prefs.max_routes, prefs.max_overlap)
+        rejected.extend(Rejection("/".join(c.roles), f"not among the {prefs.max_routes} most useful routes", c.metrics)
+                        for c in dropped)
+
     units = context.exposure.units
     final = []
     for cand in kept:
@@ -373,4 +470,4 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
     timings["total_s"] = round(time.perf_counter() - began, 3)
     timings["bounds_s"] = round(context.stats.bound_seconds, 3)
     return AlternativesResult("ok", tuple(final), tuple(rejected), scales, horizon, timings,
-                              tuple(sorted(warnings)))
+                              tuple(sorted(warnings)), choices)

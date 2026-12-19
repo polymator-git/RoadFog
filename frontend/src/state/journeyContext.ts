@@ -56,7 +56,19 @@ export const WAITING = [
   { weight: 0.1, label: 'Happy to wait' },
 ] as const
 
-export const DETOURS = [15, 30, 45, 60, 90] as const
+/** The most routes worth comparing on a phone. */
+export const MAX_ROUTES = 3
+
+export const DETOURS = [15, 30, 45, 60, 90, 120] as const
+/** The API's own limit. */
+const LONGEST_DETOUR = 600
+
+/** The smallest allowance that lets in a road this much longer; null when none can. */
+export function detourFor(extraS: number): number | null {
+  const minutes = extraS / 60
+  const wanted = DETOURS.find((d) => d >= minutes) ?? Math.ceil(minutes / 30) * 30
+  return wanted <= LONGEST_DETOUR ? wanted : null
+}
 
 export const VEHICLES = [
   { mode: 'motorcar', label: 'Car', icon: 'car' },
@@ -112,7 +124,8 @@ export function buildRequest(form: TripForm, departAt?: string): OptimizeRequest
     },
     vehicle: { mode: form.vehicle, ...(hasSize(form.vehicle) ? form.size : {}) },
     options: {
-      alternatives: 2,
+      alternatives: MAX_ROUTES - 1,
+      max_routes: MAX_ROUTES,
       // Long corridors need a coarse clock and this much time to return more
       // than the fastest route.
       time_budget_s: TIME_BUDGET_S,
