@@ -1,0 +1,147 @@
+import { hasSize, PRIORITIES, VEHICLES, type TripForm } from '../state/journeyContext'
+import type { DepartureAdvice, JourneyView, RouteView, Stretch } from './journey'
+import { clockOf, distance, duration } from './time'
+
+// The interface's sentences in one place, so every part says the same thing.
+// Exposure is an uncalibrated score: it is only ever compared, never turned
+// into minutes of fog or a chance of anything.
+
+export const tripTitle = (form: TripForm) =>
+  form.origin && form.destination ? `${form.origin.name} to ${form.destination.name}` : 'Plan a trip'
+
+export function preferenceText(form: TripForm): string {
+  const sized = hasSize(form.vehicle) && Object.values(form.size).some((x) => x)
+  return `${PRIORITIES[form.priority].short}, up to ${form.detourMinutes} min extra${sized ? ', size limits set' : ''}`
+}
+
+export const vehicleOf = (form: TripForm) => VEHICLES.find((v) => v.mode === form.vehicle) ?? VEHICLES[0]
+
+export const score = (value: number | null) => (value === null ? 'unknown' : value > 0 && value < 1 ? 'under 1' : String(Math.round(value)))
+
+/** Too small to be worth choosing a route over, so no percentages are made of it. */
+export function isLittle(value: number, view: JourneyView): boolean {
+  return view.absoluteLevels ? value < 60 : value <= (view.scales?.exposure ?? 0) * 0.05
+}
+
+export function exposureShort(route: RouteView, view: JourneyView): string {
+  const { value } = route.api.exposure
+  if (value === null) return route.forecast === 'none' ? 'No forecast' : 'Forecast incomplete'
+  if (value < 1) return 'No fog predicted'
+  return isLittle(value, view) ? 'Little fog' : `Exposure ${score(value)}`
+}
+
+/** "86% lower", "3 times higher", or null when either side is unknown or both are negligible. */
+export function exposureChange(value: number | null, base: number | null, view: JourneyView): { lower: boolean; text: string } | null {
+  if (value === null || base === null) return null
+  if ((isLittle(value, view) && isLittle(base, view)) || Math.abs(value - base) < 1) return null
+  if (value < base) {
+    const cut = Math.round((1 - value / base) * 100)
+    return { lower: true, text: cut >= 99 ? 'almost all of it avoided' : `${cut}% lower` }
+  }
+  if (isLittle(base, view)) return { lower: false, text: `${score(value)} against ${score(base)}` }
+  const times = value / base
+  return { lower: false, text: times >= 2 ? `about ${Math.round(times)} times higher` : `${Math.round((times - 1) * 100)}% higher` }
+}
+
+/** "94% lower than leaving at 06:00" */
+export function changeAgainst(change: NonNullable<ReturnType<typeof exposureChange>>, what: string): string {
+  const text = change.text.charAt(0).toUpperCase() + change.text.slice(1)
+  return /(lower|higher)$/.test(text) ? `${text} than ${what}` : `${text}, compared with ${what}`
+}
+
+export interface TradeOff {
+  /** Seconds of driving and of arrival against the route compared with. */
+  driveS: number
+  arriveS: number
+  exposure: ReturnType<typeof exposureChange>
+  against: RouteView
+}
+
+/** What the route costs and gains against the fastest one; null for the fastest itself. */
+export function tradeOff(route: RouteView, view: JourneyView): TradeOff | null {
+  const fastest = view.routes.find((r) => r.api.roles.includes('fastest'))
+  if (!fastest || fastest.id === route.id) return null
+  return {
+    driveS: route.api.drive_s - fastest.api.drive_s,
+    arriveS: (Date.parse(route.api.arrival) - Date.parse(fastest.api.arrival)) / 1000,
+    exposure: exposureChange(route.api.exposure.value, fastest.api.exposure.value, view),
+    against: fastest,
+  }
+}
+
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
+
+/** The choice in one sentence. */
+export function verdict(route: RouteView, view: JourneyView): string {
+  const { value } = route.api.exposure
+  const cost = tradeOff(route, view)
+  if (value === null) {
+    const time = cost ? `${duration(cost.driveS)} longer than the fastest route.` : 'The fastest route.'
+    return `${time} Fog can’t be compared: ${view.routes.every((r) => r.forecast === 'none') ? 'there is no forecast for this trip' : 'the forecast doesn’t cover the whole trip'}.`
+  }
+  if (cost) {
+    const longer = `${duration(cost.driveS)} longer than the fastest route`
+    if (!cost.exposure) return `${longer}. Predicted fog is much the same on both.`
+    if (!cost.exposure.lower) return `${longer}, with higher predicted fog exposure.`
+    return cost.exposure.text.startsWith('almost')
+      ? `${longer}, avoiding almost all of its predicted fog exposure.`
+      : `${longer}, for ${cost.exposure.text} predicted fog exposure.`
+  }
+  const best = view.routes.find((r) => r.id === view.recommendedId)
+  if (!best || best.id === route.id) {
+    if (value < 1) return 'The fastest route, and no fog is predicted on it at these times.'
+    if (route.api.roles.includes('lowest_exposure')) return 'The fastest route also has the lowest predicted fog exposure.'
+    const clearest = [...view.routes].sort((a, b) => (a.api.exposure.value ?? Infinity) - (b.api.exposure.value ?? Infinity))[0]
+    const extra = duration(clearest.api.drive_s - route.api.drive_s)
+    return exposureChange(clearest.api.exposure.value, value, view)
+      ? `The fastest route. Taking the one with the least predicted fog would add ${extra}.`
+      : 'The fastest route. Predicted fog is much the same on the others.'
+  }
+  const saved = duration(best.api.drive_s - route.api.drive_s)
+  const change = exposureChange(value, best.api.exposure.value, view)
+  if (!change) return `${saved} quicker than the recommended route, with much the same predicted fog.`
+  return change.text.includes('against')
+    ? `${saved} quicker than the recommended route. Exposure score ${change.text}.`
+    : `${saved} quicker than the recommended route, but predicted fog exposure is ${change.text}.`
+}
+
+/** Why the engine put this route first, in terms of what was asked for. */
+export function reasonText(view: JourneyView, trip: TripForm): string {
+  if (!view.recommendedId) return 'No route is recommended, because their fog exposure can’t be compared.'
+  const asked = lowerFirst(PRIORITIES[trip.priority].label)
+  return `It scores best for what you asked: ${asked}, with up to ${trip.detourMinutes} min of extra driving.`
+}
+
+export function whereText(stretch: Stretch): string {
+  const near = stretch.near ? `near ${stretch.near.name}` : ''
+  if (stretch.road) return near ? `${stretch.road}, ${near}` : stretch.road
+  return near ? `Local roads ${near}` : 'Local roads'
+}
+
+export const fogLengthText = (route: RouteView) =>
+  route.forecast === 'none' ? 'Unknown' : route.fogM < 100 ? 'None predicted' : `${distance(route.fogM)} of ${distance(route.api.length_m)}`
+
+/** "Leave at 08:00" and what it changes against the earliest departure, in words. */
+export function adviceText({ best, earliest }: DepartureAdvice, view: JourneyView): { title: string; detail: string } {
+  const title = `Leave at ${clockOf(best.departure)}`
+  if (best.departure === earliest.departure) {
+    return { title, detail: 'Waiting longer does not lower predicted fog exposure enough to be worth it.' }
+  }
+  const change = exposureChange(best.exposure, earliest.exposure, view)
+  const fog = change?.lower ? (change.text.startsWith('almost') ? 'Avoids almost all predicted fog exposure' : `Predicted fog exposure ${change.text}`) : 'Much the same predicted fog'
+  const later = best.arrival && earliest.arrival ? (Date.parse(best.arrival) - Date.parse(earliest.arrival)) / 1000 : 0
+  const arrive = later ? `, arriving ${duration(later)} ${later > 0 ? 'later' : 'earlier'}` : ''
+  return { title, detail: `${fog}${arrive}, compared with leaving at ${clockOf(earliest.departure)}.` }
+}
+
+/**
+ * The scale exposure bars share: the worst of every route and departure looked
+ * at. Scaled to the shown routes alone, a small score would fill its bar.
+ */
+export const peakExposure = (view: JourneyView) =>
+  Math.max(
+    1,
+    view.scales?.exposure ?? 0,
+    ...[...view.routes, ...(view.leaveNow ? [view.leaveNow] : [])].map((r) => r.api.exposure.value ?? 0),
+    ...(view.advice?.options ?? []).map((o) => o.exposure ?? 0),
+  )

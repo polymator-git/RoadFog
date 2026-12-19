@@ -1,0 +1,139 @@
+import { adviceText, exposureShort, fogLengthText, peakExposure, reasonText, score, tradeOff, whereText } from '../lib/describe'
+import { isFog, type RouteView } from '../lib/journey'
+import { clockOf, distance, duration, plusSeconds, signed } from '../lib/time'
+import { useMedia, WIDE } from '../lib/useMedia'
+import { useJourney } from '../state/journeyContext'
+import { DepartureChart } from './DepartureChart'
+import { LevelMark } from './FogStrip'
+import './results.css'
+
+// The pieces the results are built from.
+
+/** Exposure as a bar on a scale shared by every route shown. */
+function ExposureBar({ route, peak }: { route: RouteView; peak: number }) {
+  const { value } = route.api.exposure
+  return (
+    <span className="exposure-bar" data-unknown={value === null} aria-hidden="true">
+      <i style={{ width: value === null ? '100%' : `${Math.max(value > 0 ? 2 : 0, (value / peak) * 100)}%` }} />
+    </span>
+  )
+}
+
+/** Every route with what it costs and gains, as one choice. */
+export function RouteList() {
+  const { view, selectedId, select } = useJourney()
+  if (!view) return null
+  const peak = peakExposure(view)
+  return (
+    <div className="routes" role="radiogroup" aria-label="Routes">
+      {view.routes.map((route) => {
+        const cost = tradeOff(route, view)
+        return (
+          <label key={route.id} className="route">
+            <input type="radio" name="route" checked={route.id === selectedId} onChange={() => select(route.id)} />
+            <span className="route-main">
+              <b>{route.title}</b>
+              <small>
+                {route.name}, {distance(route.api.length_m)}
+              </small>
+            </span>
+            <span className="route-time">
+              <b>{duration(route.api.drive_s)}</b>
+              <small>{cost ? `${signed(cost.driveS, duration(cost.driveS))}, arrive ${clockOf(route.api.arrival)}` : `Arrive ${clockOf(route.api.arrival)}`}</small>
+            </span>
+            <span className="route-fog">
+              <ExposureBar route={route} peak={peak} />
+              <small>{exposureShort(route, view)}</small>
+            </span>
+          </label>
+        )
+      })}
+    </div>
+  )
+}
+
+export function DepartureSection() {
+  const { view, go } = useJourney()
+  if (!view) return null
+  if (!view.advice) {
+    return (
+      <section className="block">
+        <h2>When to leave</h2>
+        <p className="quiet">This trip has one departure time. Give a range of times to see whether waiting lowers the predicted fog.</p>
+        <button type="button" className="second-button" onClick={() => go('plan')}>
+          Change departure
+        </button>
+      </section>
+    )
+  }
+  const advice = adviceText(view.advice, view)
+  return (
+    <section className="block">
+      <h2>{advice.title}</h2>
+      <p className="quiet">{advice.detail}</p>
+      <DepartureChart advice={view.advice} />
+    </section>
+  )
+}
+
+/** The parts of the drive where fog is predicted, at the time they are driven. */
+export function FogSections() {
+  const { shown: route, clock, setSnap } = useJourney()
+  const wide = useMedia(WIDE)
+  if (!route) return null
+  const foggy = route.stretches.filter((x) => isFog(x.level) || x.level === 'unknown')
+  if (foggy.length === 0) return <p className="quiet">No fog is predicted along this route at the times you would drive it. Conditions can still change.</p>
+  return (
+    <ul className="sections">
+      {foggy.map((x) => (
+        <li key={x.startS}>
+          <button
+            type="button"
+            onClick={() => {
+              clock.set(Date.parse(route.api.departure) + ((x.startS + x.endS) / 2) * 1000)
+              if (!wide) setSnap('peek')
+            }}
+          >
+            <time>{clockOf(plusSeconds(route.api.departure, x.startS))}</time>
+            <span>
+              <LevelMark level={x.level} />
+              <small>{whereText(x)}</small>
+            </span>
+            <span className="sections-length">{distance(x.endM - x.startM)}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export function RouteDetails() {
+  const { shown: route, view, trip, go } = useJourney()
+  if (!route || !view) return null
+  const rows: [string, string][] = [
+    ['Leave', clockOf(route.api.departure)],
+    ['Arrive', clockOf(route.api.arrival)],
+    ['Driving', duration(route.api.drive_s)],
+    ['Distance', distance(route.api.length_m)],
+    ['Road with fog predicted', fogLengthText(route)],
+    ['Exposure score', score(route.api.exposure.value)],
+  ]
+  return (
+    <section className="block">
+      <h2>Route details</h2>
+      <dl className="facts">
+        {rows.map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <h3>Why this recommendation</h3>
+      <p className="quiet">{reasonText(view, trip)}</p>
+      <button type="button" className="second-button" onClick={() => go('plan')}>
+        Change preferences
+      </button>
+    </section>
+  )
+}

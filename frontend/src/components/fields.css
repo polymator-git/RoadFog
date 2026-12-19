@@ -1,0 +1,238 @@
+.field {
+  position: relative;
+  min-width: 0;
+}
+.field > label,
+.choice legend {
+  display: block;
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+/* 16 px minimum stops iOS zooming into a focused field. */
+.field input:not([type='range']),
+.field select {
+  width: 100%;
+  min-width: 0;
+  height: var(--control);
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface2);
+  color: var(--ink);
+  font: inherit;
+  font-size: max(16px, var(--text-m));
+}
+.field input::placeholder {
+  color: var(--ink2);
+  opacity: 1;
+}
+.field input[type='date'],
+.field input[type='time'] {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 0 10px;
+}
+.field input::-webkit-calendar-picker-indicator {
+  margin-left: 2px;
+  padding: 0;
+}
+.field select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink) 50%), linear-gradient(-45deg, transparent 50%, var(--ink) 50%);
+  background-size: 6px 6px;
+  background-position: right 17px center, right 11px center;
+  background-repeat: no-repeat;
+}
+
+.choice {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* Separate chips. The chosen one is tonal, so it never competes with the filled button. */
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.choice label {
+  position: relative;
+  min-width: 0;
+}
+.choice input {
+  position: absolute;
+  inset: -6px 0;
+  width: 100%;
+  height: calc(100% + 12px);
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.choice span {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  padding: 2px 16px;
+  border-radius: 999px;
+  background: var(--surface2);
+  color: var(--ink2);
+  font-size: var(--text-s);
+  font-weight: 500;
+  line-height: 1.15;
+  text-align: center;
+  transition: background-color 160ms, color 160ms;
+}
+.choice input:hover + span {
+  color: var(--ink);
+}
+.choice input:checked + span {
+  background: var(--tint);
+  color: var(--accent-text);
+}
+.choice input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.when {
+  display: grid;
+  gap: calc(var(--space) * 2.5);
+}
+.when .quiet {
+  margin: 0;
+}
+.when-times {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 8px;
+}
+.when-times[data-flexible='true'] {
+  grid-template-columns: 1.4fr 1fr 1fr;
+}
+.vehicles .choice label {
+  flex: 1 1 0;
+}
+.vehicles .choice span {
+  gap: 2px;
+  padding: 8px 4px;
+  border-radius: 16px;
+}
+
+input[type='range'] {
+  accent-color: var(--accent);
+}
+.priority input {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+.priority input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.priority input::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.priority input::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+  background: var(--accent);
+}
+.priority input::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+  background: var(--accent);
+}
+.priority-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -6px;
+  font-size: var(--text-s);
+  color: var(--ink2);
+}
+.priority output {
+  display: block;
+  margin-top: 4px;
+  font-weight: 600;
+}
+.preferences {
+  border-block: 1px solid var(--line);
+}
+.preferences-toggle {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 62px;
+  padding: 8px 2px;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.preferences-toggle b,
+.preferences-toggle small {
+  display: block;
+  line-height: 1.3;
+}
+.preferences-toggle b {
+  font-weight: 600;
+}
+.preferences-toggle small {
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+.preferences-toggle > .icon:last-child {
+  transition: rotate 200ms var(--ease);
+}
+.preferences-toggle[aria-expanded='true'] > .icon:last-child {
+  rotate: 180deg;
+}
+.preferences-body:not([hidden]) {
+  display: grid;
+  gap: calc(var(--space) * 5);
+  padding-block: 6px 20px;
+}
+.sizes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.sizes legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+.plan {
+  display: grid;
+  gap: calc(var(--space) * 5);
+}
+.find {
+  width: 100%;
+  min-height: 48px;
+  font-size: 1rem;
+}

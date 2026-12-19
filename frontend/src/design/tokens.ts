@@ -1,0 +1,83 @@
+// Design tokens. applyTokens() publishes everything as CSS variables, and the
+// map reads the same colours for its paint.
+
+export type Theme = 'light' | 'dark'
+
+export interface Colors {
+  surface: string
+  surface2: string
+  ink: string
+  ink2: string
+  line: string
+  accent: string
+  accentInk: string
+  /** The accent as text on a surface: figures and links, one step under a filled button. */
+  accentText: string
+  /** Selected and pressed fills that are quieter than the accent. */
+  tint: string
+  land: string
+  urban: string
+  green: string
+  water: string
+  road: string
+  roadMajor: string
+  mapLine: string
+  mapLabel: string
+  /** The chosen route where no fog is predicted, and its outline. */
+  route: string
+  routeCase: string
+  /** Routes not chosen. */
+  alt: string
+  altCase: string
+}
+
+/** Exposure on the road, stepping in lightness; `haze` is the fog area itself. No step is green: no fog is not "safe". */
+export interface FogRamp {
+  none: string
+  light: string
+  moderate: string
+  dense: string
+  unknown: string
+  haze: string
+}
+
+export interface Design {
+  theme: Theme
+  colors: Colors
+  fog: FogRamp
+}
+
+/** Slate and navy map, vivid blue route, amber fog. */
+export const DESIGNS: Record<Theme, Design> = {
+  light: {
+    theme: 'light',
+    colors: {
+      surface: '#ffffff', surface2: '#f1f4f8', ink: '#131c2b', ink2: '#526074', line: '#d9e0e9',
+      accent: '#1763e6', accentInk: '#ffffff', accentText: '#155ad2', tint: '#e2ecfd',
+      land: '#f2f4f6', urban: '#e8ebef', green: '#dfeae2', water: '#c3d9ea', road: '#ffffff', roadMajor: '#cdd5df', mapLine: '#b3bdca', mapLabel: '#46546a',
+      route: '#1c6cf5', routeCase: '#0a3a94', alt: '#a3b7d4', altCase: '#7089ac',
+    },
+    fog: { none: '#d5dce5', light: '#f5b32f', moderate: '#ea6f12', dense: '#a82a08', unknown: '#8894a5', haze: '#56677f' },
+  },
+  dark: {
+    theme: 'dark',
+    colors: {
+      surface: '#131c29', surface2: '#1d2938', ink: '#eff4fa', ink2: '#a3b3c8', line: '#2d3b4e',
+      accent: '#5c9bff', accentInk: '#06152e', accentText: '#82b3ff', tint: '#1e3a66',
+      land: '#1a2433', urban: '#202c3d', green: '#1c2e34', water: '#0e1927', road: '#2b394c', roadMajor: '#43546b', mapLine: '#4c5d76', mapLabel: '#aebdd1',
+      route: '#4f94ff', routeCase: '#071225', alt: '#7a90b5', altCase: '#0c1522',
+    },
+    fog: { none: '#3c4b60', light: '#ffd57c', moderate: '#ff9d42', dense: '#ff5f3a', unknown: '#8190a5', haze: '#dbe7f5' },
+  },
+}
+
+const kebab = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)
+
+/** Type, spacing and shape are the same in both themes and live in base.css. */
+export function applyTokens(root: HTMLElement, { theme, colors, fog }: Design) {
+  for (const [name, value] of Object.entries(colors)) root.style.setProperty(`--${kebab(name)}`, value)
+  for (const [name, value] of Object.entries(fog)) root.style.setProperty(`--fog-${name}`, value)
+  root.style.setProperty('--route-ink', theme === 'dark' ? colors.routeCase : '#ffffff')
+  root.style.colorScheme = theme
+  root.dataset.theme = theme
+}

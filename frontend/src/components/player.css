@@ -1,0 +1,232 @@
+.player {
+  display: grid;
+  gap: calc(var(--space) * 3);
+}
+.player-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+}
+.player-head h2 {
+  font-size: var(--text-l);
+}
+.player-head .icon-button {
+  margin-right: -10px;
+}
+.player-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.player-play {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+  transition: scale 140ms var(--ease);
+}
+.player-play:active {
+  scale: 0.94;
+}
+.player-play .icon {
+  width: 26px;
+  height: 26px;
+}
+.player-readout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  min-width: 0;
+  margin: 0;
+}
+.player-readout dt {
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+.player-readout dd {
+  margin: 0;
+  min-height: 2.9em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.player-readout > div:first-child dd {
+  min-width: 2.9ch;
+  font-size: var(--text-xl);
+  line-height: 1.15;
+}
+.player-readout small {
+  display: block;
+  color: var(--ink2);
+  font-size: var(--text-s);
+  font-weight: 400;
+}
+.player-readout small i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--level, var(--fog-unknown));
+}
+
+.td {
+  display: grid;
+  grid-template-columns: 5.4rem minmax(0, 1fr);
+  grid-template-rows: var(--td-height, 132px) 20px;
+  column-gap: 8px;
+  padding-top: 8px;
+}
+.td-places {
+  position: relative;
+}
+.td-places span {
+  position: absolute;
+  right: 0;
+  max-width: 100%;
+  overflow: hidden;
+  translate: 0 50%;
+  color: var(--ink2);
+  font-size: 0.8125rem;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-places span:first-child {
+  translate: 0 90%;
+}
+.td-places span:last-child {
+  translate: 0 0;
+}
+.td-places span:first-child,
+.td-places span:last-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+.td-plot {
+  position: relative;
+  border-radius: 8px;
+  background: var(--surface2);
+}
+.td-plot > i {
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: var(--line);
+}
+.td-plot canvas,
+.td-plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.td-plot svg {
+  overflow: visible;
+}
+.td-plot path {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+}
+.td-case { stroke: var(--surface); stroke-width: 7; }
+.td-drive { stroke: var(--route); stroke-width: 3.5; }
+.td-run { stroke: var(--level, var(--fog-unknown)); stroke-width: 6; }
+.td-now {
+  position: absolute;
+  inset-block: -4px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+.td-vehicle {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: 0 0 -8px -8px;
+  border-radius: 50%;
+  background: var(--route);
+  border: 3px solid var(--surface);
+  box-shadow: 0 0 0 1.5px var(--ink);
+}
+.td-ticks {
+  position: relative;
+  grid-column: 2;
+}
+.td-ticks span {
+  position: absolute;
+  bottom: 0;
+  translate: -50% 0;
+  color: var(--ink2);
+  font-size: 0.8125rem;
+  line-height: 1;
+}
+
+.player-leave {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 10px 14px;
+}
+.player-stepper {
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--surface2);
+}
+.player-stepper button {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+.player-stepper button:hover:enabled {
+  background: var(--tint);
+}
+.player-stepper button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.player-stepper span {
+  min-width: 58px;
+  text-align: center;
+  line-height: 1.15;
+}
+.player-stepper small,
+.player-stepper b {
+  display: block;
+}
+.player-stepper small {
+  color: var(--ink2);
+  font-size: 0.75rem;
+}
+.player-leave p {
+  margin: 0;
+  line-height: 1.25;
+}
+.player-leave p span {
+  display: block;
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+.player-leave .second-button {
+  grid-column: 1 / -1;
+}
+.player-note {
+  margin: 0;
+  color: var(--ink2);
+  font-size: var(--text-s);
+}

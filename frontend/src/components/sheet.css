@@ -1,0 +1,77 @@
+.sheet {
+  position: absolute;
+  z-index: 3;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--sheet-radius, max(var(--radius), 4px)) var(--sheet-radius, max(var(--radius), 4px)) 0 0;
+  background: var(--surface);
+  box-shadow: 0 -4px 24px rgb(10 16 24 / 0.16);
+  transition: transform 360ms var(--ease);
+  will-change: transform;
+}
+:root[data-theme='dark'] .sheet {
+  box-shadow: 0 -4px 28px rgb(0 0 0 / 0.5);
+}
+[data-dragging='true'] {
+  --sheet-time: 0ms;
+}
+[data-dragging='true'] > .sheet {
+  transition: none;
+}
+.sheet-head {
+  flex: none;
+}
+.sheet[data-mode='snap'] > .sheet-head {
+  padding: 0 16px 14px;
+  touch-action: none;
+  cursor: grab;
+}
+.sheet[data-snap='peek'] > .sheet-head {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+}
+[data-dragging='true'] .sheet-head {
+  cursor: grabbing;
+}
+.sheet-handle {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: inherit;
+}
+.sheet-handle span {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--map-line);
+}
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.sheet-body > div {
+  display: flow-root;
+  padding-inline: 16px;
+}
+.sheet[data-mode='snap'] > .sheet-body > div {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+.sheet-foot {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 0;
+  padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
+  background: var(--surface);
+}
+/* Fully open, the sheet leaves no map to control. */
+:has(> .sheet[data-snap='full']):not([data-dragging='true']) :is(.map-controls, .map-key, .map-top) {
+  opacity: 0;
+  visibility: hidden;
+}

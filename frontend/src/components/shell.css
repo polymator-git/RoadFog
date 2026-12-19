@@ -1,0 +1,157 @@
+.shell {
+  position: relative;
+  height: 100dvh;
+  overflow: hidden;
+}
+.shell-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.step {
+  animation: step-in 280ms var(--ease);
+}
+@keyframes step-in {
+  from { opacity: 0; transform: translateY(10px); }
+}
+.shell-search {
+  position: absolute;
+  z-index: 10;
+  inset: 0;
+  background: var(--surface);
+  animation: search-in 260ms var(--ease);
+}
+@keyframes search-in {
+  from { opacity: 0.4; transform: translateY(40px); }
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 700;
+  --stone-cap: var(--accent);
+}
+.quick h2 {
+  color: var(--ink2);
+  font-size: var(--text-s);
+  font-weight: 500;
+}
+.quick ul {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.quick button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+  width: calc(100% + 16px);
+  min-height: 50px;
+  margin-inline: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: max(var(--radius-s), 6px);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.quick button:hover {
+  background: var(--surface2);
+}
+.quick .icon {
+  color: var(--ink2);
+}
+.home {
+  display: grid;
+  gap: calc(var(--space) * 4);
+  padding-block: 20px calc(14px + env(safe-area-inset-bottom));
+}
+.home h1 {
+  font-size: var(--text-xl);
+}
+
+.shell:not(.shell-wide) .plan {
+  padding-block: 10px 8px;
+}
+.shell:not(.shell-wide) .player {
+  padding-block: 6px calc(16px + env(safe-area-inset-bottom));
+}
+/* A short phone still needs some map above the player. */
+@media (max-height: 760px) and (max-width: 899px) {
+  .player {
+    --td-height: 108px;
+  }
+}
+
+/* Wide screens: a panel beside the map, and playback under it. */
+.panel {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: var(--panel);
+  background: var(--surface);
+}
+.panel > .step {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.shell > .panel {
+  top: 16px;
+  left: 16px;
+  max-height: calc(100dvh - 32px);
+  border-radius: max(var(--radius), 6px);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 20px 20px;
+  scrollbar-width: thin;
+}
+.panel-summary {
+  padding-top: 16px;
+}
+.panel-go {
+  margin-top: calc(var(--space) * 5);
+}
+.panel .home {
+  padding-bottom: 0;
+}
+.dock {
+  position: absolute;
+  z-index: 2;
+  padding: 8px 20px 16px;
+  background: var(--surface);
+  bottom: 16px;
+  left: calc(var(--panel) + 32px);
+  right: 16px;
+  border-radius: max(var(--radius), 6px);
+  box-shadow: var(--shadow);
+  animation: step-in 300ms var(--ease);
+}
+.dock .player {
+  grid-template-columns: 292px minmax(0, 1fr);
+  grid-template-rows: auto auto auto 1fr;
+  gap: 8px 28px;
+}
+.dock .player-head {
+  grid-column: 1 / -1;
+  min-height: 40px;
+}
+.dock .td {
+  grid-area: 2 / 2 / 6 / 3;
+  --td-height: 156px;
+}
+.dock .player-top,
+.dock .player-leave,
+.dock .player-note {
+  grid-column: 1;
+}
