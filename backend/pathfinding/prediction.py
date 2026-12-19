@@ -73,22 +73,26 @@ class PredictionExposureEvaluator:
         cache_limit: int = 2_000_000,
         coverage: tuple[datetime, datetime] | None = None,
         linear: bool = False,
+        max_cells: int | None = None,
     ):
         """``linear``: ``exposure_of`` is proportional to the seconds driven,
-        which lets ``prepare`` derive ``exposure_floor`` from the forecast."""
+        which lets ``prepare`` derive ``exposure_floor`` from the forecast.
+        ``max_cells``: most places ``prepare`` may ask about. A larger corridor is
+        sampled on a coarser lattice (3, 5, ... times ``cell_deg``): a drive across a
+        country would otherwise use up a forecast service's allowance."""
         if spacing_m <= 0 or cell_deg <= 0 or slot_s <= 0 or block_cells < 1 or block_slots < 1:
             raise ValueError("invalid lattice settings")
         self.provider, self.exposure_of, self.units = provider, exposure_of, units
         self.spacing_m, self.cell_deg, self.slot_s = spacing_m, cell_deg, slot_s
         self.block_cells, self.block_slots, self.batch_limit = block_cells, block_slots, batch_limit
-        self.cache_limit = cache_limit
+        self.cache_limit, self.max_cells, self._finest = cache_limit, max_cells, cell_deg
         self._coverage = coverage if coverage is not None else _provider_coverage(provider)
         version = getattr(provider, "version", None)
         self.source = f"prediction:{getattr(provider, 'source', type(provider).__name__)}" + (
             f"@{version}" if version else "")
         self._cache: dict[tuple[int, int, int], FogPrediction | None] = {}
         self._samples: dict = {}  # (edge id, start, end) -> cells
-        self._touched: dict = {}  # edge id -> every cell it can touch, once prepared
+        self._touched = EMPTY_CELLS  # every cell each road can touch, once prepared
         self.touched_in = None    # the graph that belongs to
         self._whole: dict = {}    # edge id -> cells of the samples of the whole road
         self._rates: dict = {}    # (cell, slot) -> exposure per second, see ``cost_between``
@@ -173,7 +177,7 @@ class PredictionExposureEvaluator:
         first, last = max(start, covered[0]), min(end, covered[1])
         if last <= first:
             return  # wholly outside the forecast: every traversal is outside_horizon
-        cells = graph_cells(graph, self.cell_deg)
+        cells = self._fit_lattice(graph)
         self._touched, self.touched_in = edge_cells(graph, self.cell_deg), graph
         self._whole = graph.keep("samples", (self.cell_deg, self.spacing_m), dict)
         self._rates.clear()
@@ -193,6 +197,49 @@ class PredictionExposureEvaluator:
             self.exposure_floor = min((r for r in rates if r is not None), default=0.0) * (1 - 1e-9)
         self.loaded = True
 
+    def anticipate(self, lat: np.ndarray, lon: np.ndarray, start: datetime, end: datetime, *,
+                   stop: Callable[[], bool] = lambda: False, timeout_s: float = math.inf) -> bool:
+        """Start on the forecast ``prepare`` will want while the roads are still being
+        read, from places spread over the corridor. ``prepare`` then asks only for the
+        few cells this missed, and waits for the rest. Returns whether it asked.
+
+        Does nothing where the guess may land on another lattice than the roads
+        will (see ``max_cells``): those answers would be of no use."""
+        if not (getattr(self.provider, "interruptible", False) and callable(getattr(self.provider, "prefetch", None))):
+            return False
+        covered = _provider_coverage(self.provider) or (start, end)
+        first, last = max(start, covered[0]), min(end, covered[1])
+        if last <= first or not len(lat):
+            return False
+        step = 1
+        while True:
+            cell_deg = self._finest if step == 1 else round(self._finest * step, 9)
+            cells = np.unique(np.floor(np.column_stack((lat, lon)) / cell_deg).astype(np.int64), axis=0)
+            if self.max_cells is None or len(cells) * GUESS_MARGIN <= self.max_cells:
+                break
+            if len(cells) <= self.max_cells * GUESS_MARGIN:
+                return False
+            step += 2
+        self.provider.prefetch([Coordinate((i + 0.5) * cell_deg, (j + 0.5) * cell_deg) for i, j in cells.tolist()],
+                               first, last, stop=stop, timeout_s=timeout_s)
+        return True
+
+    def _fit_lattice(self, graph) -> list[tuple[int, int]]:
+        """Choose the finest lattice with at most ``max_cells`` cells on the roads. Odd
+        steps keep the middle of a coarse cell in the middle of a fine one."""
+        step = 1
+        while True:
+            cell_deg = self._finest if step == 1 else round(self._finest * step, 9)
+            cells = graph_cells(graph, cell_deg)
+            if self.max_cells is None or len(cells) <= self.max_cells:
+                break
+            step += 2
+        if cell_deg != self.cell_deg:
+            self.cell_deg = cell_deg
+            for known in (self._cache, self._samples):
+                known.clear()
+        return cells
+
     def lattice(self, cells) -> tuple[int, np.ndarray, np.ndarray]:
         """``(first slot, exposure per second, visibility)`` of the loaded
         forecast, one row per cell and one column per slot, for lower bounds.
@@ -210,6 +257,18 @@ class PredictionExposureEvaluator:
                 if p.visibility_m is not None:
                     visibility[row, column] = p.visibility_m
         return first, rates, visibility
+
+    def knows(self, cell: tuple[int, int]) -> bool:
+        """Whether the loaded forecast gives ``cell`` an exposure at any time. Never downloads."""
+        slots = self._slots()
+        return any((p := self._cache.get((*cell, s))) is not None and self.exposure_of(p, 1.0) is not None
+                   for s in slots)
+
+    def _slots(self) -> range:
+        if self._coverage is None:
+            return range(0)
+        first, last = (math.floor((t - EPOCH).total_seconds() / self.slot_s) for t in self._coverage)
+        return range(first, last + 1)
 
     def visibility_in(self, cell: tuple[int, int], slot: int) -> float | None:
         """Forecast visibility (m) in one lattice cell and time slot, if known."""
@@ -298,52 +357,66 @@ class PredictionExposureEvaluator:
         return total, "ok"
 
 
+GUESS_MARGIN = 1.3  # the roads of a corridor touch at most this many times the cells guessed, and no fewer than 1/1.3
 _UNSEEN = object()
 _cells: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # graph -> {cell_deg: cells}
-_edge_cells: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # graph -> {cell_deg: {edge id: cells}}
+_edge_cells: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # graph -> {cell_deg: EdgeCells}
 
 
 def graph_cells(graph, cell_deg: float) -> list[tuple[int, int]]:
     """Every lattice cell a road in ``graph`` can touch, sorted. Cached with the graph."""
     known = _cells.setdefault(graph, {})
     if cell_deg not in known:
-        groups = {id(cells): cells for cells in edge_cells(graph, cell_deg).values()}  # equal ones are shared
-        known[cell_deg] = sorted({cell for cells in groups.values() for cell in cells})
+        known[cell_deg] = sorted({cell for cells in edge_cells(graph, cell_deg).sets for cell in cells})
     return known[cell_deg]
 
 
-def edge_cells(graph, cell_deg: float) -> dict:
-    """Edge id -> every lattice cell that road can touch. Cached with the graph.
+class EdgeCells:
+    """Which lattice cells each road can touch. Roads touching the same ones form a group."""
+
+    def __init__(self, numbers: dict, group: np.ndarray, sets: list[tuple]):
+        self._numbers, self.group, self.sets = numbers, group, sets
+
+    def get(self, edge_id) -> tuple | None:
+        number = self._numbers.get(edge_id)
+        return None if number is None else self.sets[self.group[number]]
+
+
+EMPTY_CELLS = EdgeCells({}, np.zeros(0, np.int64), [])
+
+
+def edge_cells(graph, cell_deg: float) -> EdgeCells:
+    """Every lattice cell each road can touch. Cached with the graph.
 
     A straight piece of road stays inside the rectangle of cells spanned by its
     two ends, so taking that whole rectangle misses nothing.
     """
     known = _edge_cells.setdefault(graph, {})
     if cell_deg not in known:
-        ids, starts, ends, _, _ = graph._segment_arrays()
-        a = np.floor(starts / cell_deg).astype(np.int64)
-        b = np.floor(ends / cell_deg).astype(np.int64)
-        # The pieces of a road follow each other: pieces first[k] .. first[k + 1] are road k.
-        fresh = np.fromiter((x is not y for x, y in zip(ids, [None, *ids])), bool, len(ids))
-        first = np.flatnonzero(fresh)
-        out: dict = {}
-        shared: dict = {}  # equal tuples are stored once
+        lines = graph.lines()
+        first = lines.first[:-1]
+        a = np.floor(lines.starts / cell_deg).astype(np.int64)
+        b = np.floor(lines.ends / cell_deg).astype(np.int64)
+        group, sets = np.zeros(len(first), np.int64), []
         if len(first):
             home = a[first]
-            stays = ((a == np.repeat(home, np.diff([*first, len(ids)]), axis=0)) & (a == b)).all(axis=1)
-            alone = np.logical_and.reduceat(stays, first).tolist()
-            stops = [*first[1:].tolist(), len(ids)]
-            for k, stop, (i, j), single in zip(first.tolist(), stops, home.tolist(), alone):
-                if single:
-                    cells = ((i, j),)
-                else:
-                    touched = set()
-                    for (i0, j0), (i1, j1) in zip(a[k:stop].tolist(), b[k:stop].tolist()):
-                        touched.update((i, j) for i in range(min(i0, i1), max(i0, i1) + 1)
-                                       for j in range(min(j0, j1), max(j0, j1) + 1))
-                    cells = tuple(sorted(touched))
-                out[ids[k]] = shared.setdefault(cells, cells)
-        known[cell_deg] = out
+            stays = ((a == np.repeat(home, np.diff(lines.first), axis=0)) & (a == b)).all(axis=1)
+            alone = np.logical_and.reduceat(stays, first)
+            single, group[alone] = np.unique(home[alone], axis=0, return_inverse=True)
+            sets = [((i, j),) for i, j in single.tolist()]
+            numbers: dict = {}
+            for k in np.flatnonzero(~alone).tolist():
+                pieces = slice(lines.first[k], lines.first[k + 1])
+                touched = set()
+                for (i0, j0), (i1, j1) in zip(a[pieces].tolist(), b[pieces].tolist()):
+                    touched.update((i, j) for i in range(min(i0, i1), max(i0, i1) + 1)
+                                   for j in range(min(j0, j1), max(j0, j1) + 1))
+                cells = tuple(sorted(touched))
+                if cells not in numbers:
+                    numbers[cells] = len(sets)
+                    sets.append(cells)
+                group[k] = numbers[cells]
+        known[cell_deg] = EdgeCells(graph.edge_numbers(), group[lines.line], sets)
     return known[cell_deg]
 
 

@@ -61,12 +61,12 @@ class GraphArrays:
         self.graph = graph
         self.node_ids = list(graph.nodes)
         self.node_index = {n: i for i, n in enumerate(self.node_ids)}
-        self.edges = list(graph.edges.values())
-        self.edge_index = {e.id: k for k, e in enumerate(self.edges)}
-        count, index = len(self.edges), self.node_index
-        self.tail = np.fromiter((index[e.id.u] for e in self.edges), np.int64, count)
-        self.head = np.fromiter((index[e.id.v] for e in self.edges), np.int64, count)
-        self.metres = np.fromiter((e.length_m for e in self.edges), float, count)
+        self.edge_index = graph.edge_numbers()
+        self.edge_at = graph.edge_at
+        self.count = len(self.edge_index)
+        self.tail, self.head = graph.ends()
+        self.metres = graph.metres()
+        self.kind, self.examples = graph.kinds()
         self.forward = _Adjacency(self.tail, self.head, len(self.node_ids))
         self.reverse = _Adjacency(self.head, self.tail, len(self.node_ids))
 
@@ -88,19 +88,19 @@ class GraphArrays:
     def _open_edges(self, policy: FeasibilityPolicy, always: tuple) -> np.ndarray:
         plain, strict = copy.copy(policy), copy.copy(policy)
         plain.closures, strict.closures = (), always
-        by_kind: dict = {}  # roads sharing a tag set and class share the verdict
-        allowed = []
-        for e in self.edges:
-            kind = (id(e.tags), e.road_class)
-            ok = by_kind.get(kind)
-            if ok is None:
-                ok = by_kind[kind] = plain.check_edge(e).allowed
-            if ok and always:
-                ok = strict.check_edge(e).allowed
-            allowed.append(ok)
-        mask = np.array(allowed, bool)
-        barred = [i for i, n in enumerate(self.node_ids)
-                  if (always or self.graph.nodes[n].tags) and not strict.check_node(self.graph.nodes[n]).allowed]
+        if type(policy) is FeasibilityPolicy:  # roads of a kind share the verdict
+            mask = np.array([plain.check_edge(e).allowed for e in self.examples], bool)[self.kind] \
+                if self.count else np.zeros(0, bool)
+            shut = {e for c in always for e in (*c.edge_ids, *self.graph.edges_on(c.way_ids))}
+            for eid in shut:
+                if eid in self.edge_index:
+                    mask[self.edge_index[eid]] &= strict.check_edge(self.graph.edges[eid]).allowed
+        else:
+            mask = np.fromiter((strict.check_edge(self.edge_at(k)).allowed for k in range(self.count)), bool,
+                               self.count)
+        nodes = {*self.graph.tagged_nodes(), *(n for c in always for n in c.node_ids)}
+        barred = [self.node_index[n] for n in nodes
+                  if n in self.node_index and not strict.check_node(self.graph.nodes[n]).allowed]
         if barred:
             mask &= ~np.isin(self.tail, barred)
         return mask
@@ -110,28 +110,17 @@ class GraphArrays:
         if type(travel) is not FreeFlowTravelTime:
             return None
         def make() -> np.ndarray:
-            speeds: dict = {}
-            for e in self.edges:
-                kind = (str(e.tags.get("maxspeed")), e.road_class)
-                if kind not in speeds:
-                    speeds[kind] = travel.speed_kph(e)[0] / 3.6
-            return self.metres / np.fromiter(
-                (speeds[str(e.tags.get("maxspeed")), e.road_class] for e in self.edges), float, len(self.edges))
+            speeds = np.array([travel.speed_kph(e)[0] / 3.6 for e in self.examples], float)
+            return self.metres / speeds[self.kind] if self.count else np.zeros(0)
 
         return self.graph.keep("free_seconds", travel.settings(), make)
 
     def cell_groups(self, cell_deg: float) -> tuple[np.ndarray, list]:
         """``(group per edge, cells per group)``: roads touching the same set of
         forecast cells form a group and always share their forecast."""
-        def make() -> tuple[np.ndarray, list]:
-            from ..prediction import edge_cells
-            cells = edge_cells(self.graph, cell_deg)
-            numbers: dict = {}
-            group = np.fromiter((numbers.setdefault(cells[e.id], len(numbers)) for e in self.edges), np.int64,
-                                len(self.edges))
-            return group, list(numbers)
-
-        return self.graph.keep("cell_groups", cell_deg, make)
+        from ..prediction import edge_cells
+        cells = edge_cells(self.graph, cell_deg)
+        return cells.group, cells.sets
 
 
 def snap_starts(arrays: GraphArrays, snaps: Sequence, share, weights: np.ndarray, end: np.ndarray) -> dict[int, float]:

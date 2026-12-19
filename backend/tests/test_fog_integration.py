@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,7 +23,7 @@ from pathfinding.environment import (
 from pathfinding.evaluation import evaluate_route
 from pathfinding.forecast import FogPrediction, PredictionQuery
 from pathfinding.geo import edge_profile, point_at
-from pathfinding.prediction import PredictionExposureEvaluator, graph_cells, probability_seconds
+from pathfinding.prediction import MockFogProvider, PredictionExposureEvaluator, graph_cells, probability_seconds
 from pathfinding.schemas import Coordinate
 from pathfinding.search.context import SearchContext
 from pathfinding.search.forecast_bound import ForecastBound
@@ -254,6 +255,55 @@ def test_prepared_cells_hold_every_point_of_every_road():
             assert (math.floor(p.lat / 0.003), math.floor(p.lon / 0.003)) in cells
 
 
+def test_large_corridors_are_sampled_on_a_coarser_lattice():
+    graph = random_graph(3, size=7)
+    fine, asked = len(graph_cells(graph, 0.003)), []
+
+    class Service:
+        interruptible = True
+
+        def prefetch(self, points, start, end, **limits):
+            asked.append(len(points))
+
+        def predict_batch(self, queries):
+            return [FogPrediction(q.time, "x", visibility_m=100.0) for q in queries]
+
+    def prepared(limit):
+        field = PredictionExposureEvaluator(Service(), cell_deg=0.003, slot_s=3600, max_cells=limit)
+        field.prepare(graph, DEPART, DEPART + timedelta(hours=2))
+        return field
+
+    assert prepared(None).cell_deg == prepared(fine).cell_deg == 0.003
+    coarse = prepared(fine - 1)
+    assert coarse.cell_deg == pytest.approx(0.009) and asked[-1] <= fine - 1
+    edge = next(iter(graph.edges.values()))
+    assert coarse.only_cell(edge) is None or coarse.only_cell(edge) in graph_cells(graph, coarse.cell_deg)
+    assert prepared(2).cell_deg > 0.009
+
+
+def test_the_forecast_can_start_before_the_roads_are_read():
+    asked = []
+
+    class Service:
+        interruptible = True
+
+        def prefetch(self, points, start, end, **limits):
+            asked.append({(round(p.lat, 6), round(p.lon, 6)) for p in points})
+
+        def predict_batch(self, queries):
+            return [FogPrediction(q.time, "x", visibility_m=100.0) for q in queries]
+
+    lat, lon = (a.ravel() for a in np.meshgrid(np.arange(28, 29, 0.05) + 0.02, np.arange(77, 78, 0.05) + 0.02))
+    period = DEPART, DEPART + timedelta(hours=2)
+    field = lambda limit: PredictionExposureEvaluator(Service(), cell_deg=0.1, slot_s=3600, max_cells=limit)
+    assert field(500).anticipate(lat, lon, *period) and len(asked[-1]) == 100
+    assert (28.05, 77.05) in asked[-1]
+    count = len(asked)
+    assert not field(100).anticipate(lat, lon, *period) and len(asked) == count  # the roads may need either lattice
+    assert field(40).anticipate(lat, lon, *period) and len(asked[-1]) < 40
+    assert not PredictionExposureEvaluator(MockFogProvider([], DEPART)).anticipate(lat, lon, *period)
+
+
 # --- provider ---
 
 def test_forecast_hour_is_the_nearest_one_whatever_the_query_order(forecast):
@@ -433,7 +483,7 @@ def test_weather_client_splits_dedupes_and_asks_for_the_days_needed(monkeypatch)
     c = Client()
     start = today + timedelta(days=4)  # the old day count, from the interval's length, stopped before this
     records = fetch(monkeypatch, points + points[:50], start, start + timedelta(hours=3), c)
-    assert [len(r["latitude"].split(",")) for r in c.requests] == [250, 250, 30]
+    assert [len(r["latitude"].split(",")) for r in c.requests] == [100, 100, 100, 100, 100, 30]
     assert c.requests[0]["end_date"] == start.date().isoformat()
     assert all(r["visibility_m"] == pytest.approx(r["latitude"]) for r in records)  # answers stay with their points
     assert fetch(monkeypatch, points[:1], today + timedelta(days=40), today + timedelta(days=41), Client()) == []
@@ -480,6 +530,12 @@ def request_body(**extra):
     return {**b, **extra}
 
 
+def asked_once(forecast) -> bool:
+    """No place was downloaded twice, though the early download and the one for the roads may share the work."""
+    places = [(p["lat"], p["lon"]) for points, *_ in forecast.calls for p in points]
+    return bool(places) and len(places) == len(set(places)) and len(forecast.calls) <= 2
+
+
 def http(roads=None):
     import main
     e, _ = engine(roads)
@@ -502,10 +558,11 @@ def test_open_meteo_plan_end_to_end(open_meteo):
     assert r["synthetic_exposure"] is False and not any("SYNTHETIC" in w for w in r["warnings"])
     assert r["provenance"]["exposure"] == {"model": "open_meteo", "source": "prediction:open-meteo",
                                            "units": "heuristic fog-seconds (visibility index)", "synthetic": False,
-                                           "calibrated_probability": False}
+                                           "calibrated_probability": False, "grid_deg": 0.1}
+    assert r["coverage"]["roads"]["status"] == "connected" and r["coverage"]["forecast"]["status"] == "full"
     assert r["provenance"]["travel_time"] == "visibility_adjusted_free_flow"
     assert "reduced by uncalibrated factors" in r["disclaimer"]
-    assert len(open_meteo.calls) == 1  # one download for the whole corridor, none per road
+    assert asked_once(open_meteo)  # one download for the whole corridor, none per road
     route = r["routes"][0]
     assert route["exposure"]["value"] == pytest.approx(0.975 * route["drive_s"], rel=1e-2)
     assert route["fog_summary"] == {"minimum_visibility_m": 300, "high_or_severe_segments": route["edges"],
@@ -537,10 +594,36 @@ def test_default_time_bucket_follows_the_forecast_unless_the_client_sets_one(ope
 def test_outage_gives_an_unranked_route_not_a_clear_one(open_meteo):
     open_meteo.down = True
     r = http().post("/api/v1/optimize-route", json=request_body()).json()
-    assert r["status"] == "ok" and r["recommended"] is None and len(open_meteo.calls) == 1
+    assert r["status"] == "ok" and r["recommended"] is None
+    assert asked_once(open_meteo)  # an outage is not asked about again
+    assert r["coverage"]["roads"]["status"] == "connected" and r["coverage"]["forecast"]["status"] == "none"
     assert r["routes"][0]["exposure"]["value"] is None and r["routes"][0]["exposure"]["status"] != "ok"
     assert r["routes"][0]["fog_summary"]["overall_severity"] == "UNKNOWN"
     assert all(s["severity"] == "UNKNOWN" for s in r["routes"][0]["segments"])
+
+
+@pytest.mark.parametrize("late", [timedelta(0), timedelta(days=20)], ids=["outage", "beyond the forecast"])
+def test_a_departure_window_without_a_forecast_still_gives_a_route(open_meteo, late):
+    open_meteo.down = not late
+    leave = DEPART + late
+    r = http().post("/api/v1/optimize-route", json=request_body(
+        departure_time=leave.isoformat(), latest_departure=(leave + timedelta(hours=2)).isoformat())).json()
+    assert r["status"] == "ok" and r["routes"] and r["recommended"] is None
+    assert r["routes"][0]["exposure"]["value"] is None
+    assert datetime.fromisoformat(r["routes"][0]["departure"]) == leave  # nothing to choose another by
+    assert any("departure times cannot be compared" in w for w in r["warnings"])
+
+
+def test_no_search_is_made_where_every_way_has_an_unknown_stretch(open_meteo, monkeypatch):
+    """Proving it by searching took half a minute on a real corridor."""
+    from pathfinding.search import time_dependent
+
+    modes, real = [], time_dependent._Search.run
+    monkeypatch.setattr(time_dependent._Search, "run",
+                        lambda self, *a: modes.append(self.w_exp) or real(self, *a))
+    open_meteo.down = True
+    r = http().post("/api/v1/optimize-route", json=request_body()).json()
+    assert r["routes"] and modes and not any(modes)
 
 
 def test_departure_beyond_the_forecast_is_not_scored(open_meteo):
@@ -556,7 +639,7 @@ def test_departure_window_waits_for_forecast_fog_to_clear(open_meteo):
     b = request_body(latest_departure=(DEPART + timedelta(hours=3)).isoformat())
     b["preferences"] = {**b.get("preferences", {}), "wait_weight": 0.0, "exposure_weight": 1.0}
     r = http().post("/api/v1/optimize-route", json=b).json()
-    assert r["status"] == "ok" and len(open_meteo.calls) == 1
+    assert r["status"] == "ok" and asked_once(open_meteo)
     best, now = r["departure_optimisation"]["best"], r["departure_optimisation"]["leave_now"]
     assert best["exposure"] == 0 < now["exposure"] and best["drive_s"] < now["drive_s"]
     assert datetime.fromisoformat(best["departure"]) >= clears - timedelta(minutes=30)
@@ -579,7 +662,7 @@ def test_concurrent_open_meteo_requests_agree(open_meteo):
         c.post("/api/v1/optimize-route", json=request_body()).json())) for _ in range(6)]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    assert len(answers) == 6 and len(open_meteo.calls) == 1
+    assert len(answers) == 6 and asked_once(open_meteo)
     assert all(a["routes"] == answers[0]["routes"] for a in answers)
 
 
@@ -621,7 +704,7 @@ def test_navigation_replans_when_off_the_road_or_stale_but_not_for_driving_along
     assert (along["rerouted"], along["reason"]) == (False, "refresh_interval_not_reached")
     aside = (line[last][0] + 0.004, line[last][1])
     assert report(c, trip, aside, 2)["reason"] == "refresh_interval_not_reached"  # planned a moment ago
-    assert report(c, trip, aside, 30)["reason"] == "replan_failed: no_route"      # tried: that spot has no road on
+    assert report(c, trip, aside, 30)["reason"] == "replan_failed: origin_snap_failed"  # tried: no road there
     assert report(c, trip, aside, 31)["reason"] == "refresh_interval_not_reached"
     due = report(c, trip, line[0], navigation.REFRESH_S + 35)
     assert due["rerouted"] and due["reason"] == "forecast_refresh"
@@ -734,7 +817,7 @@ def test_prewarming_loads_the_forecast_a_request_will_need(open_meteo, monkeypat
     trip = {k: b[k] for k in ("origin", "destination")}
     assert c.post("/api/v1/routing/prewarm", json=trip).json()["forecast"] is None and not open_meteo.calls
     r = c.post("/api/v1/routing/prewarm", json={**trip, "departure_time": b["departure_time"]}).json()
-    assert r["connected"] and r["forecast"]["stale"] is False and len(open_meteo.calls) == 1
-    assert c.post("/api/v1/optimize-route", json=b).json()["recommended"] and len(open_meteo.calls) == 1
+    assert r["connected"] and r["forecast"]["stale"] is False and asked_once(open_meteo)
+    assert c.post("/api/v1/optimize-route", json=b).json()["recommended"] and asked_once(open_meteo)
     bad = {**trip, "latest_departure": b["departure_time"]}
     assert c.post("/api/v1/routing/prewarm", json=bad).status_code == 422

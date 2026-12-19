@@ -8,3 +8,4 @@ name = "India: Northern Zone (Geofabrik)"
 source_url = "https://download.geofabrik.de/asia/india/northern-zone-latest.osm.pbf"
 poly_url = "https://download.geofabrik.de/asia/india/northern-zone.poly"
 timezone = "Asia/Kolkata"
+min_connected = 0.95

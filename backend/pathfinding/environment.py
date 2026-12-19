@@ -55,6 +55,7 @@ DAY = 86_400
 SLOT_S = 1800.0        # half hours, so that every slot lies within one nearest hour
 MAX_STALE_S = 6 * HOUR  # after failed downloads, how old a forecast may get before it counts as unknown
 MAX_CACHED_CELL_DAYS = 20_000
+MAX_FORECAST_CELLS = 500  # places asked about per request; Open-Meteo allows 600 a minute
 
 
 def _parse_utc(text: str) -> datetime:
@@ -322,7 +323,7 @@ def forecast_exposure(provider: OpenMeteoPredictionProvider, formula: str = "vis
     exposure_of, units = EXPOSURE_FORMULAS[formula]
     evaluator = PredictionExposureEvaluator(provider, exposure_of=exposure_of, units=units, linear=True,
                                             spacing_m=1_000.0, cell_deg=provider.cell_deg, slot_s=SLOT_S,
-                                            block_cells=1, block_slots=1)
+                                            block_cells=1, block_slots=1, max_cells=MAX_FORECAST_CELLS)
     evaluator.suggested_resolution_s = SLOT_S / 6  # arrivals minutes apart meet the same hourly forecast
     return evaluator
 

@@ -66,9 +66,8 @@ class TimedFeasibility:
         if timed:
             for closure in timed:
                 self.sensitive.update(closure.node_ids)
-            for edge in graph.edges.values():
-                if any(edge.id in c.edge_ids or c.way_ids.intersection(edge.way_ids) for c in timed):
-                    self.sensitive.add(edge.id.u)
+                self.sensitive.update(e.u for e in (*closure.edge_ids, *graph.edges_on(closure.way_ids))
+                                      if e in graph.edges)
 
     def successors(self, incoming: RoadEdge, at: datetime) -> list[RoadEdge]:
         node = incoming.id.v
@@ -323,7 +322,8 @@ class SearchContext:
             seconds = arrays.free_seconds(base) if (
                 self.travel_time_invariant or type(self.travel_time) is VisibilityTravelTime) else None
             if seconds is None:
-                seconds = np.fromiter((self._fastest_seconds(e) for e in arrays.edges), float, len(arrays.edges))
+                seconds = np.fromiter((self._fastest_seconds(arrays.edge_at(k)) for k in range(arrays.count)), float,
+                                      arrays.count)
             self.shared["fastest"] = seconds
         return self.shared["fastest"]
 

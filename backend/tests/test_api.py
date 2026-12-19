@@ -14,6 +14,7 @@ from pathfinding.forecast import FogZone, PredictionQuery, SyntheticFogExposure
 from pathfinding.optimizer import GraphCache, RouteRequest, RoutingEngine
 from pathfinding.prediction import MockFogProvider, PredictionExposureEvaluator
 from pathfinding.schemas import Coordinate
+from pathfinding.graph import RoadGraph
 from test_static_search import random_graph
 from test_time_dependent import CAR, DEPART, FORK, FORK_DESTINATION, FORK_ORIGIN, FREE, at, fork_graph
 
@@ -160,8 +161,30 @@ def test_no_route_is_structured():
     e, _ = engine(FakeProvider(lambda: random_graph(3, size=4), bounds=((27.0, 76.0), (29.0, 78.0))))
     far = body(origin={"lat": 28.0, "lon": 77.0}, destination={"lat": 28.0, "lon": 77.5})
     r = client(e).post("/api/v1/optimize-route", json=far)
-    # Snapping fails on one end, so no corridor connects them.
-    assert r.status_code == 200 and r.json()["status"] == "no_route" and r.json()["routes"] == []
+    assert r.status_code == 200 and r.json()["status"] == "destination_snap_failed" and r.json()["routes"] == []
+    assert r.json()["coverage"]["roads"]["status"] == "destination_snap_failed"
+
+
+def test_places_on_separate_networks_are_told_apart_without_widening_the_search():
+    class Islands(RoadGraph):
+        def piece_of(self, edge_id):
+            return int(self.nodes[edge_id.u].lon > 77.02)
+
+    plain, loads = random_graph(3, size=7), []
+
+    def load():
+        loads.append(1)
+        return Islands(plain.nodes.values(), plain.edges.values())
+
+    provider = FakeProvider(load)
+    e = RoutingEngine(lambda o, d: provider, anchor_deg=0.001)  # free to widen the corridor twice
+    lons = sorted((n.lon, n.lat) for n in plain.nodes.values())
+    (west, south), (east, north) = lons[0], lons[-1]
+    trip = body(origin={"lat": south, "lon": west}, destination={"lat": north, "lon": east})
+    r = client(e).post("/api/v1/optimize-route", json=trip).json()
+    assert r["status"] == "no_road_connection" and r["routes"] == [] and len(loads) == 1
+    assert r["warnings"][0].startswith("no road joins these places")
+    assert r["coverage"]["roads"]["status"] == "no_road_connection"
 
 
 def test_status_endpoint():

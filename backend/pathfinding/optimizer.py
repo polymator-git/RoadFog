@@ -30,6 +30,7 @@ endpoints plus the snap radius (checked). The graph is still a corridor:
 routes leaving it cannot be found.
 """
 
+import logging
 import math
 import threading
 import time
@@ -51,15 +52,31 @@ from .prediction import PredictionExposureEvaluator
 from .schemas import Closure, Coordinate, VehicleProfile
 from .search.context import SearchContext
 from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route
+from .store import corridor_places
 from .travel_time import FreeFlowTravelTime, TravelTimeProvider
-from .traversal import find_feasible_path
+from .traversal import find_feasible_path, snap_tiers
 
+log = logging.getLogger("fogroute.routing")
 MAX_WINDOW = timedelta(hours=24)
-FORECAST_MARGIN = timedelta(hours=24)  # longest drive whose forecast is loaded up front
+FORECAST_MARGIN = timedelta(hours=24)  # shortest period after the last departure whose forecast is loaded
+SLOWEST_TRIP_MPS = 10.0                # straight-line pace a longer trip is assumed to keep
+
+
+def forecast_margin(origin: Coordinate, destination: Coordinate) -> timedelta:
+    """Long enough for the drive, detours included, to end inside the loaded forecast."""
+    return max(FORECAST_MARGIN, timedelta(seconds=haversine_m(origin, destination) / SLOWEST_TRIP_MPS))
 
 
 class PlanCancelled(RuntimeError):
     """The caller cancelled the plan (e.g. its HTTP request timed out)."""
+
+
+class _NoWay(Exception):
+    """Known for certain from the first roads read: a wider corridor would not help."""
+
+    def __init__(self, status: str, message: str, graph: RoadGraph):
+        super().__init__(message)
+        self.status, self.graph = status, graph
 
 
 class _ProbeTruncated(RuntimeError):
@@ -207,11 +224,12 @@ class RoutingEngine:
         self.cache = GraphCache(cache_size)
         self.anchor_deg = anchor_deg
 
-    def _graph(self, provider, origin, destination, policy, at, max_snap_m, probe=None):
+    def _graph(self, provider, origin, destination, policy, at, max_snap_m, probe=None, on_load=None):
         """Corridor graph with a feasible connection, widening as needed.
 
         ``probe(graph)`` decides whether the graph connects the ends (default:
-        breadth-first feasibility search); it returns (connected, extra)."""
+        breadth-first feasibility search); it returns (connected, extra).
+        ``on_load()`` is called when roads have to be read from the store."""
         a, b = _anchor(origin, self.anchor_deg), _anchor(destination, self.anchor_deg)
         slack = max(haversine_m(origin, a), haversine_m(destination, b)) + max_snap_m
         identity = (getattr(provider, "path", id(provider)), (getattr(provider, "meta", None) or {}).get("built_at"))
@@ -221,8 +239,14 @@ class RoutingEngine:
             if spec.endpoint_radius_m < slack:
                 spec = replace(spec, endpoint_radius_m=slack)
             started = time.perf_counter()
+
+            def load(spec=spec):
+                if on_load is not None:
+                    on_load()
+                return provider.corridor(a, b, spec)
+
             try:
-                graph, hit = self.cache.get((identity, a, b, spec), lambda: provider.corridor(a, b, spec))
+                graph, hit = self.cache.get((identity, a, b, spec), load)
             except GraphTooLargeError:
                 if graph is None:
                     raise
@@ -270,21 +294,55 @@ class RoutingEngine:
             travel = travel_time(travel, exposure)
         start = request.departure.astimezone(timezone.utc)
 
+        forecast_until = (request.latest_departure or start) + forecast_margin(request.origin, request.destination)
+        halted = cancel.is_set if cancel is not None else lambda: False
+
+        roads_read = threading.Event()
+
+        def anticipate() -> None:
+            if roads_read.is_set():
+                return  # the roads were quicker than this thread: nothing left to guess
+            try:
+                exposure.anticipate(*corridor_places(request.origin, request.destination, self.specs[0]),
+                                    start, forecast_until, stop=halted, timeout_s=left())
+            except Exception:  # only a head start: ``prepare`` asks again and reports what goes wrong
+                log.warning("early forecast download failed", exc_info=True)
+
+        early: list[threading.Thread] = []
+
+        def on_load() -> None:
+            if not early and isinstance(exposure, PredictionExposureEvaluator):
+                early.append(threading.Thread(target=anticipate, name="fogroute-forecast", daemon=True))
+                early[0].start()
+
         def probe(graph):
             # The fastest-route search is the connectivity test: it is needed
             # anyway, it applies exactly the rules every later search applies,
             # and its lower bounds stay in the context for the other searches.
             check_cancel()
+            roads_read.set()
+            ends = [snap_tiers(graph, policy, place, request.max_snap_m, start)
+                    for place in (request.origin, request.destination)]
+            for status, name, tiers in zip(("origin_snap_failed", "destination_snap_failed"),
+                                           ("origin", "destination"), ends):
+                if not tiers:
+                    raise _NoWay(status, f"no road this vehicle may use within {request.max_snap_m:.0f} m of the {name}",
+                                 graph)
+            here, there = ({graph.piece_of(s.edge_id) for tier in tiers for s in tier} for tiers in ends)
+            if None not in here | there and not here & there:
+                raise _NoWay("no_road_connection", "no road joins these places: they are on separate parts of the"
+                             " road network", graph)
             prepare = getattr(exposure, "prepare", None)
             if prepare is not None:
                 loading = time.perf_counter()
                 limits = {"stop": cancel.is_set if cancel is not None else None, "timeout_s": left()} \
                     if isinstance(exposure, PredictionExposureEvaluator) else {}
-                prepare(graph, start, (request.latest_departure or start) + FORECAST_MARGIN, **limits)
+                prepare(graph, start, forecast_until, **limits)
                 timings["forecast_s"] = round(timings.get("forecast_s", 0.0) + time.perf_counter() - loading, 3)
                 check_cancel()
             context = SearchContext(graph, policy, travel, exposure, start, request.origin,
-                                    request.destination, max_snap_m=request.max_snap_m)
+                                    request.destination, max_snap_m=request.max_snap_m,
+                                    origin_tiers=ends[0], destination_tiers=ends[1])
             context.cancel = cancel
             fastest = search_route(context, ObjectiveWeights(time=1.0), ReferenceScales(1.0, 1.0, 1.0),
                                    time_resolution_s=request.time_resolution_s, timeout_s=max(1.0, left()))
@@ -298,13 +356,17 @@ class RoutingEngine:
         t = time.perf_counter()
         try:
             graph, graph_info, connected = self._graph(provider, request.origin, request.destination, policy, start,
-                                                       request.max_snap_m, probe)
+                                                       request.max_snap_m, probe, on_load)
+        except _NoWay as reason:
+            timings["graph_s"] = round(time.perf_counter() - t, 3)
+            return RoutePlan(reason.status, region, reason.graph, timings=timings, warnings=(str(reason),))
         except _ProbeTruncated:
             timings["graph_s"] = round(time.perf_counter() - t, 3)
             return RoutePlan("timeout", region, None, timings=timings,
                              warnings=("time budget exhausted before any route was found",))
         context = graph_info.pop("probe", None)
         timings["graph_s"] = round(time.perf_counter() - t, 3)
+        timings["first_route_s"] = round(time.perf_counter() - began, 3)
         check_cancel()
         if graph is None or not connected:
             return RoutePlan("no_route", region, graph, timings=timings, graph_info=graph_info,
@@ -323,10 +385,13 @@ class RoutingEngine:
             check_cancel()
             timings["departure_s"] = departure_result.stats.seconds
             warnings.update(departure_result.warnings)
-            if departure_result.status != "ok":
+            if departure_result.status == "no_forecast":
+                pass  # leave at the earliest time, with the fog reported as unknown
+            elif departure_result.status != "ok":
                 return RoutePlan(departure_result.status, region, graph, None, departure_result, timings=timings,
                                  warnings=tuple(sorted(warnings)), graph_info=graph_info)
-            chosen, scales = departure_result.best.departure, departure_result.scales
+            else:
+                chosen, scales = departure_result.best.departure, departure_result.scales
 
         prefs = Preferences(
             weights=request.weights, detour=request.detour,

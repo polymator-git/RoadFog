@@ -45,7 +45,7 @@ def test_layout_from_environment(clean_env, tmp_path):
     clean_env.setenv("FOGROUTE_DATA_DIR", str(root))
     layout = data_layout()
     assert layout.configured and layout.root == root
-    assert layout.store("x") == root / "stores" / "x.sqlite"
+    assert layout.store("x") == root / "stores" / "x.v2.sqlite"
     assert layout.datasets == root / "datasets"
 
 

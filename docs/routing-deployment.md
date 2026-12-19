@@ -9,15 +9,17 @@ Requirements for running the routing API (`backend/`) on AWS or any Linux host.
 
 ## Road data
 
-- Each region is one read-only SQLite store, `stores/<region>.sqlite`. The
-  Northern Zone of India is about 0.77 GB. The OSM extract it is built from
-  (about 0.2 GB) is only needed for rebuilding.
+- Each region is one read-only SQLite store, `stores/<region>.v2.sqlite`
+  (0.2 GB for the Northern Zone of India). The OSM extract it is built from is only needed for rebuilding.
+  Stores of the first format (`<region>.sqlite`) are no longer read: build them
+  again, then delete them.
 - Build stores offline with `python -m pathfinding.ingest <region-id>` and
   upload them. Regions are listed in `backend/pathfinding/regions.toml`; more
   coverage means more stores, not code changes. A route must start and end
-  in one region.
+  in one region; where several hold both ends, the smallest is used.
 - Keep stores on a block volume (EBS gp3 or instance storage), not an S3 or
-  network mount, because corridor loads make many random reads. Keep the
+  network mount. A corridor is read as a few dozen to a few hundred blocks that
+  lie near each other in the file, so a hard disk is workable. Keep the
   master copy in S3 in the deployment region and sync it to the volume at boot.
 - A rebuilt store gets a new `built_at`, which invalidates cached graphs automatically.
 
@@ -40,7 +42,7 @@ Environment variables, which may also be set in `backend/.env` (see
 | `FOGROUTE_METAR_CSV` | `backend/data/raw/iem_metar/METAR_2025_2026.csv` | Observations for the station model; without them it answers 503 |
 | `FOGROUTE_INSAT_*` | unset | Optional satellite product; see `satellite_from_env` in `pathfinding/environment.py` |
 | `FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE` | 0 | Set 1 to allow mock fog data in demos and tests; refused otherwise (422) |
-| `FOGROUTE_READ_AHEAD` | 0 | Set 1 to read the road stores into the page cache in the background at start-up. On a hard disk this takes 18 s for 0.77 GB; without it, the first Delhi–Chandigarh request can wait 40 s for its roads. Only useful if the stores fit into free memory |
+| `FOGROUTE_READ_AHEAD` | 0 | Set 1 to read the road stores into the page cache in the background at start-up. Only useful on a hard disk, and if the stores fit into free memory |
 
 ## Memory and CPU
 
@@ -48,15 +50,16 @@ Process memory after loading one corridor graph:
 
 | Corridor | Edges | RSS |
 |---|---|---|
-| Sonipat–Rohtak | 63k | 145 MB |
-| Delhi–Gurugram | 73k | 163 MB |
-| Delhi–Panipat | 143k | 249 MB |
-| Delhi–Chandigarh | 265k | 418 MB |
+| none | | 105 MB |
+| Panipat–Karnal | 75k | 150 MB |
+| Delhi–Panipat | 115k | 192 MB |
+| Delhi–Chandigarh | 158k | 223 MB |
+| Delhi–Ludhiana | 207k | 258 MB |
 
-- Planning needs memory on top of that: the process peaks at about 1.1 GB for one
-  Delhi–Chandigarh request with a departure window. Budget about 3 GB per worker
-  for three cached corridors of that size and two plans at once. Each worker has
-  its own cache, so memory scales with the number of workers.
+- Planning needs memory on top of that: the process peaks at 0.8 GB over three
+  fresh 250–480 km requests with a departure window. Budget about 1.5 GB per
+  worker for three cached corridors and two plans at once. Each worker has its
+  own cache, so memory scales with the number of workers.
 - Searches are CPU-bound Python. Scale with workers or instances at about
   one vCPU each; a 2-vCPU, 8 GB instance with two workers fits the demo.
 - Corridors are capped at 1.5 million road segments. Longer trips are refused
@@ -64,8 +67,7 @@ Process memory after loading one corridor graph:
 
 ## Prewarming
 
-The first request on a corridor loads its graph (0.5–3 s from local SSD,
-longer from slow disks). After start-up, call `POST /api/v1/routing/prewarm`
+The first request on a corridor loads its roads and forecast (2–3 s more than a repeat). After start-up, call `POST /api/v1/routing/prewarm`
 for each demo origin–destination pair, on every worker, since caches are per
 process. Nearby endpoints share a cached graph: corridors are anchored to a
 0.01° grid.

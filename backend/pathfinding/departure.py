@@ -47,7 +47,7 @@ from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, R
 from .evaluation import RouteEvaluation, evaluate_route
 from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
-from .search.forecast_bound import ForecastBound, applies
+from .search.forecast_bound import ForecastBound, applies, least_known_drive
 from .search.time_dependent import DEFAULT_TIME_RESOLUTION_S, search_route, tree_route
 
 TOLERANCE = 1e-9  # relative slack when comparing J against a bound
@@ -140,7 +140,7 @@ class DepartureStats:
 
 @dataclass(frozen=True)
 class DepartureResult:
-    status: str                              # ok | no_route | no_feasible_departure | *_snap_failed
+    status: str                              # ok | no_route | no_forecast | no_feasible_departure | *_snap_failed
     best: DepartureOption | None
     leave_now: DepartureOption | None        # the best known route at the earliest departure
     options: tuple[DepartureOption, ...]     # every departure examined, in time order
@@ -288,6 +288,11 @@ def optimise_departure(
             return "outside_coverage"
         return None
 
+    # Without a forecast for any way through, no departure can be compared with another.
+    if w.exposure and least_known_drive(context) > drive_limit:
+        warnings.add("no forecast for any route within the limits; departure times cannot be compared")
+        return finish("no_forecast", scales=scales, limit=drive_limit)
+
     def score(evaluation: RouteEvaluation, wait: float) -> Objective:
         metrics = replace(evaluation.metrics, wait_s=wait)
         return objective(metrics, w, scales, wait_weight=opts.wait_weight)
@@ -416,6 +421,10 @@ def optimise_departure(
     timings["screen_s"] = round(time.perf_counter() - started, 3)
     if not admissible_waits:
         reasons = sorted({o.status for o in known.values()})
+        if known[0.0].status == "outside_coverage":
+            warnings.add("the forecast ends before any departure could arrive; departure times cannot be compared")
+            return finish("no_forecast", found=known.values(), scales=scales, limit=drive_limit, grid=len(grid),
+                          library=len(library))
         warnings.add(f"no departure in the window is admissible ({', '.join(reasons)})")
         return finish("no_feasible_departure", found=known.values(), scales=scales, limit=drive_limit,
                       grid=len(grid), library=len(library))
@@ -443,8 +452,9 @@ def optimise_departure(
 
     ranked = [o for o in known.values() if o.path is not None and o.objective and o.objective.rankable]
     if not ranked:
-        status = "no_route"
-        warnings.add("no verifiable route at any admissible departure")
+        # The baseline can be driven; only its fog, like that of every other route found, is unknown.
+        status = "no_forecast" if known[0.0].path is not None else "no_route"
+        warnings.add("no verifiable route with a known exposure at any admissible departure")
         return finish(status, found=known.values(), scales=scales, limit=drive_limit, grid=len(grid),
                       library=len(library))
     best = min(ranked, key=lambda o: (o.value, o.wait_s))

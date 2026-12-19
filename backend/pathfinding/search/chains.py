@@ -28,7 +28,7 @@ class Chains:
     def __init__(self, arrays: GraphArrays, usable: np.ndarray, group: np.ndarray, free: np.ndarray,
                  ends: Iterable[int]):
         self.arrays = arrays
-        nodes, count = len(arrays.node_ids), len(arrays.edges)
+        nodes, count = len(arrays.node_ids), arrays.count
         tail, head = arrays.tail, arrays.head
         ends = np.array(sorted(ends), int)
         kept = usable.copy()

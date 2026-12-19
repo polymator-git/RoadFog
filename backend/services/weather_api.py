@@ -42,7 +42,7 @@ GRAPH_HOURLY_VARIABLES = ",".join([
 _FORECAST_CACHE = {}
 FORECAST_CACHE_TTL_SECONDS = 600
 FORECAST_DAYS = 16        # how far ahead Open-Meteo forecasts
-POINTS_PER_REQUEST = 250  # about 5.5 kB of query string; servers commonly accept 8 kB
+POINTS_PER_REQUEST = 100  # several at once come back sooner than one large one
 
 
 async def fetch_location(client, location):

@@ -634,6 +634,10 @@ def search_route(
         return finish(PathResult("origin_snap_failed"))
     if not destination_tiers:
         return finish(PathResult("destination_snap_failed"))
+    if weights.exposure and unknown_exposure == "avoid":
+        least = forecast_bound.least_known_drive(context)
+        if math.isinf(least) or least > max_duration_s:  # every way through has an unknown stretch
+            return finish(PathResult("no_route", warnings=tuple(graph.metadata.get("warnings", ()))))
 
     pairs = sorted(
         (o[0].distance_m + d[0].distance_m, i, j)

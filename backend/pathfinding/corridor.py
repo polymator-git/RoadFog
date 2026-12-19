@@ -2,7 +2,9 @@
 
 A corridor is a deliberate restriction of the road network: important roads
 inside a buffer around the straight origin-destination line, plus every road
-near each end. Routes outside it cannot be found; expansion widens it when no
+near each end. On a long trip only the main roads matter far from both ends
+(``fade``): a driver does not cross a country on local roads, and a corridor of
+all of them would not fit in memory. Routes outside it cannot be found; expansion widens it when no
 route exists. Nothing here depends on a particular geography.
 """
 
@@ -32,6 +34,9 @@ class CorridorSpec:
     min_buffer_m: float = 5_000.0
     max_rank: int = ROAD_RANKS["tertiary"]  # road ranks kept along the corridor
     endpoint_radius_m: float = 5_000.0      # all roads within this of each end
+    # (rank, metres): roads of this rank or lesser ones only within this of an end
+    fade: tuple[tuple[int, float], ...] = ((ROAD_RANKS["tertiary"], 150_000.0),
+                                           (ROAD_RANKS["secondary"], 400_000.0))
 
     def buffer_m(self, distance_m: float) -> float:
         return max(self.min_buffer_m, self.buffer_ratio * distance_m)

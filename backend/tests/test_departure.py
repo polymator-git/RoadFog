@@ -102,7 +102,7 @@ def test_forecast_horizon_limits_departures():
 def test_window_outside_coverage_recommends_nothing():
     fog = SyntheticFogExposure(LONG_FOG.zones, horizon=(DEPART - timedelta(hours=3), DEPART - timedelta(hours=2)))
     result = optimise_departure(context(fog), HOUR, opts())
-    assert result.status == "no_feasible_departure" and result.best is None
+    assert result.status == "no_forecast" and result.best is None
     assert result.stats.outside_coverage == len(result.options) > 0
 
 

@@ -53,7 +53,7 @@ from .costs import DetourBounds, ObjectiveWeights
 from .alternatives import overlap
 from .explain import choices, fog_stretches, recommendation
 from .forecast import ExposureEvaluator, FogZone, SyntheticFogExposure
-from .optimizer import FORECAST_MARGIN, PlanCancelled, RouteRequest, RoutingEngine, RoutePlan
+from .optimizer import PlanCancelled, RouteRequest, RoutingEngine, RoutePlan, forecast_margin
 from .geo import edge_profile, point_at
 from .prediction import MockFogProvider, PredictionExposureEvaluator
 from .schemas import Closure, Coordinate, VehicleProfile
@@ -565,6 +565,30 @@ def _compare(routes: list[dict], plan: RoutePlan, recommended: str | None) -> No
             "shared_road_ratio": _round(overlap(scored.candidate.evaluation, best.evaluation), 3)}
 
 
+def _coverage_json(plan: RoutePlan, routes: list[dict], recommended: str | None, synthetic: bool,
+                   forecast: dict | None, exposure) -> dict:
+    """Roads and forecast separately: having the one says nothing about the other."""
+    meta = plan.graph.metadata if plan.graph is not None else {}
+    shown = next((r for r in routes if r["id"] == recommended), routes[0] if routes else None)
+    unknown = None
+    if synthetic:
+        status = "synthetic"
+    elif shown is not None:
+        stretches = shown["fog_stretches"]
+        unknown = sum(s["end_m"] - s["start_m"] for s in stretches if s["level"] == "unknown")
+        length = sum(s["end_m"] - s["start_m"] for s in stretches)
+        status = "full" if unknown <= 0 else "none" if unknown >= 0.999 * length else "partial"
+    elif forecast is None:
+        status = "not_loaded"
+    else:
+        status = "none" if forecast["missing_share"] >= 1 else "partial" if forecast["missing_share"] > 0 else "full"
+    return {"roads": {"status": "connected" if routes else plan.status, "region": plan.region,
+                      "osm_timestamp": meta.get("osm_timestamp")},
+            "forecast": {"status": status, "unknown_m": _round(unknown),
+                         "grid_deg": getattr(exposure, "cell_deg", None),
+                         "valid_to": forecast["valid_to"] if forecast else None}}
+
+
 def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: ExposureEvaluator, synthetic: bool,
                   zone, start: datetime, model: str, resolution_s: float) -> dict:
     opts = request.options
@@ -596,6 +620,7 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
                                          slowed, resolution_s, lambda t: _iso(t, zone))
         if routes else None,
         "forecast": forecast,
+        "coverage": _coverage_json(plan, routes, recommended, synthetic, forecast, exposure),
         "routes": routes,
         "departure_optimisation": _departure_json(plan, zone),
         "choices": choices(alternatives, request.preferences.max_extra_minutes),
@@ -609,7 +634,8 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
             "corridor": plan.graph_info.get("corridor"),
             "travel_time": travel_time or "free_flow_estimate",
             "exposure": {"model": model, "source": exposure.source, "units": exposure.units,
-                         "synthetic": synthetic, "calibrated_probability": False},
+                         "synthetic": synthetic, "calibrated_probability": False,
+                         "grid_deg": getattr(exposure, "cell_deg", None)},
         },
         "graph": {k: v for k, v in plan.graph_info.items() if k != "corridor"},
         "timings": plan.timings,
@@ -708,7 +734,8 @@ def _prewarm_forecast(body: PrewarmIn, graph, cancel: threading.Event) -> dict |
     exposure = factory(ExposureSpec(), start)
     if not isinstance(exposure, PredictionExposureEvaluator):
         return None
-    exposure.prepare(graph, start, (body.latest_departure or start) + FORECAST_MARGIN, stop=cancel.is_set)
+    margin = forecast_margin(body.origin.coordinate(), body.destination.coordinate())
+    exposure.prepare(graph, start, (body.latest_departure or start) + margin, stop=cancel.is_set)
     return _forecast_json(exposure, timezone.utc)
 
 

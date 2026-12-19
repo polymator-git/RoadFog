@@ -24,6 +24,7 @@ class RegionConfig:
     poly_url: str | None = None
     timezone: str | None = None  # default display timezone for the region
     default_speeds_kph: dict = field(default_factory=dict)  # overrides travel_time defaults
+    min_connected: float = 0.0  # least share of the main roads in one piece for a new store to be published
 
 
 def load_regions(path: Path | str = DEFAULT_CONFIG) -> dict[str, RegionConfig]:

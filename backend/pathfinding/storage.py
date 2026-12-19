@@ -28,6 +28,9 @@ from pathlib import Path
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 PROBE_TIMEOUT_S = 5.0
+# Part of the name, so that building a newer format never overwrites the store an
+# older release is still using.
+STORE_SUFFIX = ".v2.sqlite"
 _env_loaded = False
 
 
@@ -127,7 +130,7 @@ class DataLayout:
         return self.root / "preprocessing"
 
     def store(self, region_id: str) -> Path:
-        return self.stores / f"{region_id}.sqlite"
+        return self.stores / f"{region_id}{STORE_SUFFIX}"
 
     def check(self, *, timeout: float = PROBE_TIMEOUT_S) -> "DataLayout":
         """Readable now? A default root that was never created counts as empty."""
@@ -188,7 +191,8 @@ def status(layout: DataLayout | None = None) -> dict:
         "free_gb": round(usage.free / 1e9, 1),
         "datasets": sorted(p.name for p in layout.datasets.glob("*") if p.is_file()),
         "stores": {
-            p.stem: round(p.stat().st_size / 1e6, 1) for p in sorted(layout.stores.glob("*.sqlite"))
+            p.name.removesuffix(STORE_SUFFIX): round(p.stat().st_size / 1e6, 1)
+            for p in sorted(layout.stores.glob(f"*{STORE_SUFFIX}"))
         },
         "leftover_preprocessing": sorted(p.name for p in layout.preprocessing.glob("*")),
     }

@@ -13,6 +13,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/v1/optimize-route` | Route alternatives and, given a window, the best departure time |
+| `GET /api/v1/forecast/field` | Hourly cloud cover and fog for a map area (see below) |
 | `POST /api/v1/routing/prewarm` | Load and cache the road graph for `{origin, destination}` ahead of requests |
 | `POST /api/v1/navigation/start`, `POST …/{session_id}/location`, `GET`/`DELETE …/{session_id}` | Follow a trip and replan from reported positions (see `PATHFINDING_INTEGRATION.md`) |
 | `GET /api/v1/routing/status` | Regions, storage health, exposure models, plan slots, cache counters (no filesystem paths) |
@@ -51,6 +52,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
 | `exposure.patches` | `[]` | Mocks only: up to 100 `{lat, lon, radius_m, intensity 0–1, start, end}` |
 | `exposure.coverage_hours` | unbounded | Mocks only: forecast valid this long after the earliest departure |
 | `options.alternatives` | 2 | 0–5 extra diverse routes |
+| `options.max_routes` | none | 1–10: most routes to return. The best-scoring and the fastest stay, then those on different roads |
 | `options.pareto` | false | Also search a bounded Pareto set (slower) |
 | `options.time_budget_s` | 30 | 1–120 |
 | `options.time_resolution_s` | 60 (300 with `open_meteo`) | 0–900 arrival-time bucket; 0 is exact but slower |
@@ -156,11 +158,14 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 
 | Field | Meaning |
 |---|---|
-| `status` | `ok`, or a reason such as `no_route`, `timeout` (time budget spent before any route was found) or a snapping failure; then `routes` is empty and `warnings` explain |
+| `status` | `ok`, or a reason such as `no_road_connection` (the places are on separate road networks, such as an island and the mainland), `origin_snap_failed` or `destination_snap_failed` (no road for this vehicle within 250 m), `no_route`, or `timeout` (time budget spent before any route was found); then `routes` is empty and `warnings` explain |
 | `synthetic_exposure` | `true` when exposure comes from mock data, not a forecast |
 | `recommended` | Id of the route with the lowest objective among rankable routes; `null` when none is rankable (for example, unknown exposure) |
 | `routes[].roles` | `fastest`, `lowest_exposure`, `balanced`, `shortest`, `alternative`, `pareto`; one route can hold several. `leave_now` is the same trip without waiting, for comparison, and is never recommended |
 | `routes[].vs_fastest` | On every route but the fastest: `extra_drive_s`, `extra_m`, `arrival_change_s`, `exposure_change`, `exposure_change_ratio` |
+| `routes[].vs_recommended` | On every route but the recommended one: `extra_drive_s`, `extra_m`, `exposure_change`, `exposure_change_ratio`, `shared_road_ratio` (share of the shorter route's length on the same roads) |
+| `choices` | How many routes on different roads were `wanted` and `found` (the recommended one included). With fewer, `reason` is `detour_limit` (then `next_extra_s` is the extra driving the next different road takes), `similar_only`, `no_other_road` or `time`, and `message` says it as a sentence |
+| `coverage` | `roads` (`status`: `connected` or the reason there is no route; `region`, `osm_timestamp`) and `forecast` (`status`: `full`, `partial`, `none`, `not_loaded` or `synthetic`, for the recommended or else the first route; `unknown_m`, `grid_deg`, `valid_to`). One says nothing about the other |
 | `recommendation` | `route` (as `recommended`), `reasons` and `cautions` as sentences, `versus_fastest` (extra time and distance, exposure avoided; `null` when the fastest route is recommended), `departure` (whether leaving later is better, and by how much), `search` (`exact`, `proven_gap`, `time_buckets_s`, `departures_complete`) and `unknown_m`, the length without a forecast |
 | `forecast` | `null` for synthetic exposure. Otherwise `provider`, `weather_model`, `retrieved_at`, `age_s`, `stale` (a newer forecast could not be loaded), `missing_share`, `valid_from` and `valid_to`. The provider does not report its model run time |
 | `routes[].fog_stretches` | The route as consecutive stretches of one `level` (`none`, `light`, `moderate`, `dense`, `unknown`): `start` and `end` coordinates, `start_m`, `end_m`, `entry`, `exit`, `duration_s`, `exposure`, `minimum_visibility_m`, `source`, `data_status` (`current`, `stale`, `unavailable`, `synthetic`) and `geometry_start`. `none` means no fog is predicted, not that the road is safe. `confidence` appears only if the model supplies one |
@@ -172,6 +177,29 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 | `rejected` | Candidates dropped, with the reason |
 | `scales` | Reference time, distance and exposure that normalise `objective` |
 | `graph`, `timings` | Diagnostics |
+
+An `alternative` runs on roads of its own: it shares at most 80% of its length
+with any route before it. It may be slower, longer and foggier than the
+recommended route; `vs_recommended` says by how much.
+
+When no route within the limits has a forecast, departure times cannot be
+compared: `departure_optimisation.status` is `no_forecast`, and the routes leave
+at the requested time with unknown exposure and no recommendation.
+
+## Forecast field
+
+`GET /api/v1/forecast/field?south=&west=&north=&east=&start=&end=` returns hourly
+frames on a regular grid, for drawing clouds and fog on a map. At most 48 hours
+and 400 grid cells; the step (`grid.step_deg`: 0.25, 0.5, 1 or 2) grows with the area.
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`, `partial` (some cells or hours have no forecast) or `unavailable` |
+| `provider`, `retrieved_at`, `stale` | Source, and whether a newer forecast could not be loaded |
+| `valid_from`, `valid_to` | Period the frames cover |
+| `fog_coverage` | Share of cells and hours with a fog value |
+| `classes` | The fog classes of `fog_stretches`: `level`, and `from_index`, the lowest `fog_index` in it |
+| `frames[]` | Per hour `valid_time`, and one value per cell of `cloud_cover_percent`, `visibility_m` and `fog_index`. `null` means no forecast, not clear: leave those cells blank |
 
 ## Errors
 
@@ -189,13 +217,21 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 
 ## Latency
 
-Measured on a laptop with the `open_meteo` forecast, roads and forecast loaded:
-under 1 s for 35–170 km trips, and for Delhi–Chandigarh (250 km) 2–5 s, or 4–9 s
-with a three-hour departure window. Detour limits and time buckets decide where in
-that range a request falls. The first request on a corridor also loads its roads
-and forecast, which adds 5–7 s for Delhi–Chandigarh if the system has read the
-store before. From a hard disk that has not, the roads alone can take 40 s; see
-`FOGROUTE_READ_AHEAD` in [routing-deployment.md](routing-deployment.md).
+Measured with `python -m benchmarks.fresh_search` on a laptop with 12 threads: the web
+app's request (three-hour departure window, 45 minutes of detour, three routes)
+with the `open_meteo` forecast, and a store the system has read before. Seconds:
+
+| Trip | New corridor: fastest route known | New corridor: full answer | Repeat |
+|---|---|---|---|
+| Delhi–Chandigarh, 250 km | 2.1 | 3.6 | 2.5 |
+| Delhi–Ludhiana, 320 km | 2.3 | 5.2 | 2.3 |
+| Bikaner–Amritsar, 480 km | 2.1 | 4.0 | 1.6 |
+
+A new corridor has to download its forecast, which takes 1–3 s and varies with
+the service; it starts while the roads are being read. Further routes take about
+half a second, so the answer comes in one piece. `timings` in each answer has
+the stages: `graph_s` (with `forecast_s` in it), `first_route_s`, `departure_s`,
+`alternatives_s`, `total_s`.
 
 Call `POST /api/v1/routing/prewarm` when the user picks endpoints (with
 `departure_time` it loads the forecast too),

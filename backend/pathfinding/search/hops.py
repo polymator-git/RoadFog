@@ -78,7 +78,7 @@ class Hops(dict):
     def _make(self, eid: EdgeId):
         arrays, after = self.arrays, self.chains.after
         road = arrays.edge_index[eid]
-        edge = arrays.edges[road]
+        edge = arrays.edge_at(road)
         cell = self.only_cell(edge)
         if cell is None or self.chains.chain[road] == NONE:
             return None
@@ -87,7 +87,7 @@ class Hops(dict):
             road = int(after[road])
             if road == NONE:
                 break
-            following = arrays.edges[road]
+            following = arrays.edge_at(road)
             exits = self.static.successors(edge)
             if len(exits) != 1 or exits[0].id != following.id:
                 break

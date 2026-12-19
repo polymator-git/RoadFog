@@ -38,7 +38,7 @@ from typing import Mapping, Sequence
 import numpy as np
 
 from ..schemas import Snap
-from .arrays import GraphArrays
+from .arrays import GraphArrays, snap_starts
 from .chains import Chains
 from .hops import chains_of
 
@@ -56,6 +56,30 @@ def applies(context) -> bool:
     """The exposure's forecast is in memory, and any change in speeds comes from it."""
     return bool(getattr(context.exposure, "loaded", False)) and (
         context.travel_time_invariant or getattr(context.travel_time, "field", None) is context.exposure)
+
+
+def least_known_drive(context) -> float:
+    """Fastest seconds from origin to destination on roads the loaded forecast covers at
+    some time; ``inf`` if there is no such way. Then no route can have a known exposure,
+    and one tree says so, where a search for one would try every pair of snapped roads."""
+    if not applies(context):
+        return 0.0
+    field, arrays = context.exposure, GraphArrays.of(context.graph)
+    group, sets = arrays.cell_groups(field.cell_deg)
+    known = {cell: field.knows(cell) for cells in sets for cell in cells}
+    covered = np.array([all(known[c] for c in cells) for cells in sets], bool)[group]
+    weights = np.where(covered & arrays.open_edges(context.policy), context.fastest_seconds(), np.inf)
+    origins = [s for tier in context.origin_tiers for s in tier]
+    destinations = [s for tier in context.destination_tiers for s in tier]
+    if {s.edge_id for s in origins} & {s.edge_id for s in destinations}:
+        return 0.0  # perhaps along one road
+    starts = {n: c for n, c in snap_starts(arrays, origins, lambda f: 1.0 - f, weights, arrays.head).items()
+              if math.isfinite(c) and c >= 0}
+    if not starts:
+        return math.inf
+    cost, _ = arrays.forward.tree(weights, np.array(list(starts)), np.array(list(starts.values())))
+    return min((float(cost[arrays.tail[k]]) + (s.fraction * float(weights[k]) if s.fraction else 0.0)
+                for s in destinations for k in (arrays.edge_index[s.edge_id],)), default=math.inf)
 
 
 def _starts(chains: Chains, snaps: Sequence[Snap], share, weights: np.ndarray, end: np.ndarray):
@@ -248,7 +272,7 @@ class ForecastBound:
         goals = [s for s in self.destinations if s.edge_id.u == node]
         goal = min(goals, key=lambda s: s.fraction * weights[chains.chain[arrays.edge_index[s.edge_id]]]
                    if s.fraction else 0.0)
-        edges = (origin.edge_id, *(arrays.edges[k].id for k in roads), goal.edge_id)
+        edges = (origin.edge_id, *(arrays.edge_at(k).id for k in roads), goal.edge_id)
         if edges not in self.routes:
             route = self.routes[edges] = (edges, origin, goal)
             self.known_cost = min(self.known_cost, self.price_route(route))
