@@ -1,0 +1,25 @@
+# AWS Amplify Hosting build for the FogRoute frontend (used when the Amplify app
+# is connected to this repository; deploy/aws/amplify-deploy.sh does the same by upload).
+# VITE_API_BASE (the Lambda proxy's public HTTPS address) and
+# AMPLIFY_MONOREPO_APP_ROOT=frontend are set on the Amplify app, not here.
+# No secret is needed or allowed at build time: anything VITE_* ends up in the browser.
+version: 1
+applications:
+  - appRoot: frontend
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            - nvm install 22 && nvm use 22
+            - npm ci
+        build:
+          commands:
+            - test -n "$VITE_API_BASE" || { echo "VITE_API_BASE is not set"; exit 1; }
+            - npm run build
+      artifacts:
+        baseDirectory: dist
+        files:
+          - '**/*'
+      cache:
+        paths:
+          - node_modules/**/*

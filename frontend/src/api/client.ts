@@ -22,7 +22,10 @@ export interface RoutingClient {
   scenarios?(signal: AbortSignal): Promise<ScenarioCatalogue>
 }
 
-const BASE = '/api/v1'
+// Same-origin /api by default (Vite dev server, Vercel). A host without a
+// server-side proxy (Amplify) builds with VITE_API_BASE set to the proxy's own
+// HTTPS address. It is public; the backend secret never comes near the browser.
+const BASE = `${(import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '')}/api/v1`
 /** The server answers within time_budget_s + 10 s; allow a little more for the network. */
 const GRACE_MS = 15_000
 

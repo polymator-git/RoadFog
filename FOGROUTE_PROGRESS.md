@@ -5,13 +5,17 @@ OpenStreetMap roads that prices fog at the moment the vehicle reaches each
 road, with a React/MapLibre app.
 
 **Status (20 December 2026): live across all of India** at
-https://frontend-ashy-psi-90.vercel.app (branch `phase-3-aws-deploy`, commit `2980238`).
+https://phase-3-aws-deploy.d3w0iakvp62v8t.amplifyapp.com (AWS Amplify, primary).
+The Vercel copy at https://frontend-ashy-psi-90.vercel.app stays up unchanged as
+the rollback until its removal is approved. Branch `phase-3-aws-deploy`.
 
 ## Live deployment
 
 | Part | Where | Version |
 | --- | --- | --- |
-| Frontend and `/api` proxy | Vercel project `goat-d91d/frontend`, region bom1 | commit `2980238` |
+| Frontend | AWS Amplify app `fogroute` (`d3w0iakvp62v8t`), deployed by upload with `deploy/aws/amplify-deploy.sh` | built from the working tree of 20 Dec 2026 (commit `3ddd2b2` + `VITE_API_BASE` switch) |
+| API proxy | Lambda `fogroute-api-proxy` behind a function URL: adds the origin secret and forwards `/api/*` to the ALB | `deploy/aws/api-proxy/index.mjs` |
+| Rollback frontend | Vercel project `goat-d91d/frontend` with its own `/api` proxy, unchanged | commit `2980238` |
 | Backend | AWS ECS Fargate `fogroute/fogroute-backend`, ap-south-1, 1 vCPU / 2 GB ARM, behind ALB `fogroute-alb` (accepts only the proxy's origin header) | task definition revision 2, image `v3-india-fog` (commit `ef723fa`) |
 | Road network | all-India Geofabrik store, 1.27 GB, OSM data of 19 Dec 2026, downloaded from S3 at start | `stores/india.v2.sqlite` |
 | Fog model | `station_model` (XGBoost on METAR stations, 30-minute horizon) with Open-Meteo forecasts everywhere else | 8,000 Open-Meteo calls a day budgeted |
@@ -73,3 +77,54 @@ Chrome: all scenarios, popup, legend, cost table and profile, no errors.
   built-in places and map picking work.
 - 2 GB of task memory covers one long national search (1.26 GB peak); heavy
   concurrent long searches may need 4 GB (about +$4.5 a month).
+
+## Frontend moved to AWS Amplify, 20 December 2026
+
+```
+Before:  Browser ─► Vercel (static site + /api proxy function) ─► ALB ─► ECS Fargate (FastAPI)
+Now:     Browser ─► Amplify (static site, HTTPS)
+         Browser ─► Lambda function URL (HTTPS, CORS: Amplify only)
+                    adds X-Origin-Verify ─► ALB (port 80, header check) ─► ECS Fargate (FastAPI)
+Rollback: the Vercel path above, still running.
+```
+
+Why a Lambda proxy: Amplify's rewrites cannot add request headers (and only proxy to
+HTTPS, while the ALB is HTTP), and API Gateway stops requests at 30 s while long
+searches take up to about 130 s. A Lambda function URL allows 150 s, costs nothing at
+this traffic, and holds the secret server-side like the Vercel function did. The
+browser calls it directly; its address is public and set at build time as
+`VITE_API_BASE` (without it the app keeps using same-origin `/api`, so Vercel and
+local development are unchanged). The ALB, ECS service, task definition, S3 store and
+image were not touched.
+
+**Deploy:** `sh deploy/aws/amplify-deploy.sh`. **Environment:** Amplify app variables
+`VITE_API_BASE` (proxy address, public) and `AMPLIFY_MONOREPO_APP_ROOT=frontend`;
+Lambda variables `FOGROUTE_ORIGIN_URL` and `FOGROUTE_ORIGIN_SECRET` (from
+`~/.fogroute-deploy/origin-secret`). `amplify.yml` holds the build for when the
+app is connected to GitHub; that connection needs a one-time GitHub authorisation in
+the Amplify console and is not done yet, so automatic deploys on push are not on.
+**Rollback:** send users to the Vercel address. Resources, costs and cleanup:
+[deploy/aws/RESOURCES.md](deploy/aws/RESOURCES.md).
+
+Tested on the Amplify address:
+
+- HTTPS with HTTP redirected; direct links and refreshes of deep paths load the app;
+  security headers as on Vercel, plus HSTS; built files cached for a year.
+- The origin secret is in neither the JavaScript nor any API response; the proxy
+  refuses non-`/api` paths and `..`, and gives other websites no CORS permission.
+- Delhi–Agra 212 km, Agra–Jaipur 268 km, Delhi–Chandigarh 267 km, Delhi–Jaipur
+  260 km: identical routes, times and recommendations through Amplify and Vercel.
+- Headless Chrome, phone size (412 px) and desktop: search, route, fog colours,
+  segment popup, legend, cost table, visibility profile and all four demo scenarios
+  (break-even weights 0.58, none, 0.49, 7.28, 0.95 as on Vercel); no console errors
+  and no failed API requests.
+- Not verified: Photon place search, because this machine's network refuses
+  photon.komoot.io; the built-in towns and map picking work. Automatic deploys from
+  GitHub (not connected yet).
+
+**Incident during testing.** A Delhi–Bengaluru search (2,100 km, three alternatives)
+sent straight to the proxy ran the 2 GB backend task out of memory (exit 137). ECS
+replaced it on revision 2 and service was back about 3 minutes later; both frontends
+returned 502/503 meanwhile. This weakness predates the migration: any client can ask
+for a search that large. Options (not applied; need approval): 4 GB task memory (about
++$4.5 a month) or a backend limit on search size.

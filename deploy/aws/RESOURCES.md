@@ -32,3 +32,28 @@ Origin secret (ALB header check) is kept outside the repo in `~/.fogroute-deploy
 
 Redeploy: `sh deploy/vercel/deploy.sh` (sets env vars, checks the bundle has no secret, deploys, smoke-tests).
 The Vercel→ALB hop is plain HTTP (the ALB has no TLS certificate), so the origin secret crosses the internet unencrypted between Vercel (Mumbai) and AWS (Mumbai). Acceptable for a demo; for production put a domain + ACM certificate on the ALB and switch `FOGROUTE_ORIGIN_URL` to https.
+
+## AWS Amplify frontend + Lambda API proxy — added 2026-12-20 (primary frontend)
+
+Created with the user's approval after comparing options (Amplify rewrites cannot add request
+headers and need HTTPS origins; API Gateway caps requests at 30 s; a Lambda function URL allows 150 s).
+Delete in this order:
+
+| # | Resource | Purpose | Cleanup |
+|---|---|---|---|
+| A1 | Amplify app `fogroute` (`d3w0iakvp62v8t`), branch `phase-3-aws-deploy` (PRODUCTION), deployed by upload | serves `frontend/dist` at https://phase-3-aws-deploy.d3w0iakvp62v8t.amplifyapp.com; SPA fallback rule (`amplify-rules.json`) and security headers (`amplify-headers.yml`); app env `VITE_API_BASE`, `AMPLIFY_MONOREPO_APP_ROOT=frontend` (no secrets) | `aws amplify delete-app --app-id d3w0iakvp62v8t --region ap-south-1` |
+| A2 | Lambda function URL (auth NONE, CORS: the two Amplify origins only) + resource policy statements `public-url`, `public-url-invoke` | public HTTPS address of the proxy: https://yqwtzlfg7i53bzppko2t6fbu5y0zaaic.lambda-url.ap-south-1.on.aws | removed with the function |
+| A3 | Lambda `fogroute-api-proxy` (Node 22, arm64, 256 MB, 150 s; code `deploy/aws/api-proxy/index.mjs`) | forwards `/api/*` to the ALB adding `X-Origin-Verify`; env `FOGROUTE_ORIGIN_URL`, `FOGROUTE_ORIGIN_SECRET` (encrypted at rest with the AWS-managed key) | `aws lambda delete-function --function-name fogroute-api-proxy --region ap-south-1` |
+| A4 | Log group `/aws/lambda/fogroute-api-proxy` (14-day retention) | proxy logs | `aws logs delete-log-group --log-group-name /aws/lambda/fogroute-api-proxy --region ap-south-1` |
+| A5 | IAM role `fogroute-api-proxy-role` (inline policy `write-own-logs`: only that log group) | Lambda execution role | `aws iam delete-role-policy --role-name fogroute-api-proxy-role --policy-name write-own-logs && aws iam delete-role --role-name fogroute-api-proxy-role` |
+
+Cost: Lambda within the always-free allowance (1M requests, 400k GB-s a month); Amplify about $0.01
+per build minute, $0.15/GB served, $0.023/GB stored: under $1 a month at demo traffic, covered by the
+Free Plan credits ($100 left on 2026-12-20, plan ends 2027-06-20). Lambda concurrency on this account is 10.
+
+Redeploy the frontend: `sh deploy/aws/amplify-deploy.sh` (build with the proxy address, check the
+bundle for the secret, upload, smoke-test). Update the proxy code:
+`cd deploy/aws/api-proxy && zip -q /tmp/p.zip index.mjs && aws lambda update-function-code --function-name fogroute-api-proxy --zip-file fileb:///tmp/p.zip --region ap-south-1`.
+The Lambda→ALB hop is plain HTTP inside AWS's Mumbai region, as Vercel→ALB was.
+
+Vercel above is kept unchanged as the rollback frontend until its removal is approved.
