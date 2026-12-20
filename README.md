@@ -8,7 +8,7 @@ stretch of road **at the moment the vehicle reaches it**, then balances travel
 time against fog exposure to recommend a route. It also explains why that
 route was chosen.
 
-**[▶ Live application](https://phase-3-aws-deploy.d3w0iakvp62v8t.amplifyapp.com)** ·
+**[▶ Live application](https://main.d3w0iakvp62v8t.amplifyapp.com)** ·
 **[GitHub repository](https://github.com/polymator-git/RoadFog)**
 
 <p align="center">
