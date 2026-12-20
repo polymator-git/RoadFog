@@ -78,6 +78,15 @@ class FogPredictor:
         if self.model.num_features() != expected:
             raise ValueError("Model input feature count mismatch.")
 
+        # Keyed by (path, mtime): avoids re-reading and re-parsing the whole
+        # METAR CSV (tens of MB, ~350ms) on every single query. A route
+        # search can ask for the same or nearby stations hundreds of times
+        # in one request; without this, that cost was paid every time.
+        # Invalidated by mtime, not a time-based TTL, so a refreshed file is
+        # never served stale.
+        self._raw_cache: tuple[Path, float, pd.DataFrame] | None = None
+        self._raw_cache_lock = threading.Lock()
+
         # Both optional: a model without them still predicts, just with the
         # raw (uncalibrated) score and the conventional 0.5 cutoff -- it must
         # never claim calibration or a validated threshold it doesn't have.
@@ -203,6 +212,16 @@ class FogPredictor:
 
         return df
 
+    def _read_raw(self, path):
+        mtime = path.stat().st_mtime
+        with self._raw_cache_lock:
+            if self._raw_cache is not None and self._raw_cache[0] == path and self._raw_cache[1] == mtime:
+                return self._raw_cache[2]
+            df = pd.read_csv(path, usecols=RAW_COLUMNS, low_memory=False)
+            df["station"] = df["station"].astype(str).str.strip()
+            self._raw_cache = (path, mtime, df)
+            return df
+
     def load_station_data(self, station):
 
         path = observations_path()
@@ -211,13 +230,7 @@ class FogPredictor:
                 "no METAR observations on this server (see FOGROUTE_METAR_CSV)"
             )
 
-        df = pd.read_csv(
-            path,
-            usecols=RAW_COLUMNS,
-            low_memory=False
-        )
-
-        df["station"] = df["station"].astype(str).str.strip()
+        df = self._read_raw(path)
 
         df = df[df["station"] == station].copy()
 

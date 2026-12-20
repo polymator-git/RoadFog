@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Sequence
@@ -74,29 +76,50 @@ class StationModelPredictionProvider:
 
     def __init__(self, roster: Sequence[Station], *, predict_station_fn: Callable[[str], dict] | None = None,
                  neighbours: int = 3, max_distance_km: float = 75.0, horizon_minutes: float = 30.0,
-                 max_observation_age_minutes: float = 35.0):
+                 max_observation_age_minutes: float = 35.0, result_cache_ttl_s: float = 60.0):
         if neighbours < 1 or max_distance_km <= 0 or horizon_minutes <= 0:
             raise ValueError("neighbours, max_distance_km and horizon_minutes must be positive")
+        if result_cache_ttl_s < 0:
+            raise ValueError("result_cache_ttl_s must not be negative")
         self.roster = list(roster)
         if predict_station_fn is None:
             from models.fog_predictor import predict_station as predict_station_fn
         self._predict_station_fn = predict_station_fn
         self.neighbours, self.max_distance_km = neighbours, max_distance_km
         self.horizon_minutes, self.max_observation_age_minutes = horizon_minutes, max_observation_age_minutes
+        self.result_cache_ttl_s = result_cache_ttl_s
+        # One route-planning request can sample the same handful of nearby
+        # stations hundreds of times (every edge, every time slot). The
+        # model's own answer ("30 min from the latest observation") does not
+        # depend on which of those slots is asking, so caching per station
+        # for a short TTL turns O(queries) real predictions into O(stations)
+        # -- without this, a single real corridor request could take minutes.
+        self._result_cache: dict[str, tuple[float, dict | None]] = {}
+        self._result_cache_lock = threading.Lock()
         self.stats = {"queries": 0, "answered": 0, "no_station_nearby": 0,
-                      "outside_horizon": 0, "station_errors": 0}
+                      "outside_horizon": 0, "station_errors": 0, "cache_hits": 0, "cache_misses": 0}
 
     def _nearby(self, point: Coordinate) -> list[tuple[float, Station]]:
         ranked = sorted((haversine_km(point, s.position), s) for s in self.roster)
         return [(d, s) for d, s in ranked if d <= self.max_distance_km][:self.neighbours]
 
     def _station_result(self, station: Station):
+        now = time.monotonic()
+        with self._result_cache_lock:
+            cached = self._result_cache.get(station.station_id)
+            if cached is not None and now - cached[0] < self.result_cache_ttl_s:
+                self.stats["cache_hits"] += 1
+                return cached[1]
+        self.stats["cache_misses"] += 1
         try:
-            return self._predict_station_fn(station.station_id)
+            result = self._predict_station_fn(station.station_id)
         except Exception as error:  # a station's own data problem, not a crash
             log.debug("station model unavailable for %s: %s", station.station_id, error)
             self.stats["station_errors"] += 1
-            return None
+            result = None
+        with self._result_cache_lock:
+            self._result_cache[station.station_id] = (now, result)
+        return result
 
     def predict_batch(self, queries: Sequence[PredictionQuery]) -> list[FogPrediction]:
         return [self._predict_one(q) for q in queries]
