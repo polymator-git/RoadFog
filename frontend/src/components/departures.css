@@ -1,0 +1,77 @@
+.departures-plot {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.departures-plot button {
+  flex: 1 0 37px;
+  min-width: 37px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink2);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.departures-track {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--departures-height, 112px);
+  border-bottom: 1.5px solid var(--ink2);
+  border-radius: max(var(--radius-s), 4px) max(var(--radius-s), 4px) 0 0;
+  transition: background-color 140ms;
+}
+.departures-score {
+  padding-bottom: 3px;
+  font-size: 0.75rem;
+  line-height: 1;
+}
+.departures-bar {
+  width: 58%;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: var(--fog-shallow);
+}
+.departures-bar[data-best='true'] {
+  background: var(--accent);
+}
+.departures-bar[data-unknown='true'] {
+  background: repeating-linear-gradient(135deg, var(--fog-unknown) 0 2px, transparent 2px 6px);
+}
+.departures-time {
+  display: block;
+  padding-block: 5px;
+  line-height: 1.2;
+}
+.departures-plot [aria-pressed='true'] .departures-track {
+  background: var(--tint);
+}
+.departures-plot [aria-pressed='true'] {
+  color: var(--ink);
+  font-weight: 700;
+}
+.departures-plot button:hover .departures-track {
+  background: var(--surface2);
+}
+.departures-plot button:focus-visible {
+  outline-offset: -3px;
+}
+.departures-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-top: 8px;
+}
+.departures-detail p {
+  flex: 1 1 200px;
+  margin: 0;
+}
+.departures-detail p span {
+  display: block;
+  color: var(--ink2);
+  font-size: var(--text-s);
+}

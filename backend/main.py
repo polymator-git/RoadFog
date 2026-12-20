@@ -1,14 +1,67 @@
 
+import os
+import threading
+from contextlib import asynccontextmanager
+from typing import Any
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from models.spatial_interpolation import build_interpolated_grid
+from pydantic import AwareDatetime, BaseModel
+from services.graph_fog_scoring import score_road_graph, score_route
 from services.route_fog import build_route_fog_forecast
 from services.routing_api import fetch_routes
 
-from services.weather_api import fetch_weather
+from services.weather_api import ForecastUnavailable, fetch_weather
 from models.fog_estimator import estimate_fog_favourability
+from pathfinding.api import router as routing_router
+from pathfinding.background_refresh import BackgroundRefresher
+from pathfinding.environment import register_open_meteo, register_station_model
+from pathfinding.scenarios import register_demo_scenarios
+from pathfinding.forecast_field import router as field_router
+from pathfinding.navigation import router as navigation_router
+from pathfinding.regions import load_regions, store_path
+from pathfinding.storage import load_env_file, read_ahead
+
+DEFAULT_CORS_ORIGINS = ("http://localhost:3000", "http://localhost:5173")
+
+
+def cors_origins(environ=None) -> list[str]:
+    """Allowed browser origins: comma-separated FOGROUTE_CORS_ORIGINS (also
+    read from backend/.env), else the local development servers."""
+    if environ is None:
+        load_env_file()
+        environ = os.environ
+    raw = environ.get("FOGROUTE_CORS_ORIGINS", "").strip()
+    if not raw:
+        return list(DEFAULT_CORS_ORIGINS)
+    return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+
+
+CORS_ORIGINS = cors_origins()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """With FOGROUTE_READ_AHEAD=1, read the road stores into memory in the
+    background, so that the first route does not wait for a slow disk.
+
+    With FOGROUTE_BACKGROUND_REFRESH=1 (the default), periodically re-warm the
+    Open-Meteo cache for cells route requests have recently touched, so a later
+    nearby request finds a warm cache instead of paying forecast latency itself."""
+    stopping = threading.Event()
+    if os.environ.get("FOGROUTE_READ_AHEAD", "0") == "1":
+        stores = (store_path(region) for region in load_regions())  # looked up in the thread: a drive may hang
+        threading.Thread(target=read_ahead, args=(stores, stopping.is_set), daemon=True, name="read-ahead").start()
+    if os.environ.get("FOGROUTE_BACKGROUND_REFRESH", "1") == "1":
+        _refresher.start()
+    yield
+    stopping.set()
+    _refresher.stop()
+
 
 app = FastAPI(
+    lifespan=lifespan,
     title="FogRoute API",
     description="Weather-powered road fog estimation prototype",
     version="0.1.0",
@@ -16,14 +69,21 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-   allow_origins=[
-    "http://localhost:3000",
-    "http://localhost:5173",
-],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    # Browsers refuse credentials with a wildcard origin; none are needed then.
+    allow_credentials="*" not in CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+app.include_router(routing_router)
+app.include_router(navigation_router)
+app.include_router(field_router)
+_provider = register_open_meteo()
+_station_model = register_station_model(_provider)
+register_demo_scenarios()  # simulated, always labelled; see pathfinding/scenarios.py
+_refresher = BackgroundRefresher(_provider)
 
 
 @app.get("/")
@@ -91,6 +151,8 @@ async def get_fog_map(
                 "location": location["name"],
                 "latitude": location["latitude"],
                 "longitude": location["longitude"],
+                "retrieved_at": location["retrieved_at"],
+                "stale": location["stale"],
                 "forecast": results,
             })
 
@@ -105,6 +167,8 @@ async def get_fog_map(
             "locations": forecast,
         }
 
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
     except Exception as error:
         raise HTTPException(
             status_code=502,
@@ -137,6 +201,8 @@ async def get_fog_grid(hours: int = Query(default=6, ge=1, le=48)):
             "forecast": grid,
         }
 
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(
             status_code=502,
@@ -179,8 +245,73 @@ async def get_route_fog(hours: int = Query(default=24, ge=1, le=48)):
             "routes": routes,
         }
 
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
     except Exception as error:
         raise HTTPException(
             status_code=502,
             detail=f"Route fog estimation failed: {str(error)}",
         )
+
+
+class RoadGraphScoreRequest(BaseModel):
+    graph: dict[str, Any]
+    departure_time: AwareDatetime
+    vehicle_profile: dict[str, Any] | None = None
+    scoring_config: dict[str, Any] | None = None
+
+
+class RouteScoreRequest(BaseModel):
+    route: dict[str, Any]
+    departure_time: AwareDatetime
+    vehicle_profile: dict[str, Any] | None = None
+    scoring_config: dict[str, Any] | None = None
+
+
+@app.post("/api/score-road-graph")
+async def score_road_graph_endpoint(request: RoadGraphScoreRequest):
+    """Heuristic fog risk for every node and edge of a graph the client sends."""
+    try:
+        return await score_road_graph(request.graph, request.departure_time, request.vehicle_profile,
+                                      request.scoring_config)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Road graph scoring failed: {type(error).__name__}")
+
+
+@app.post("/api/score-route")
+async def score_route_endpoint(request: RouteScoreRequest):
+    """Heuristic fog risk along one ordered line of coordinates."""
+    try:
+        return await score_route(request.route, request.departure_time, request.vehicle_profile,
+                                 request.scoring_config)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except ForecastUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=f"Route scoring failed: {type(error).__name__}")
+
+
+@app.get("/api/predict-station/{station}")
+def predict_station_endpoint(station: str):
+    """Low visibility 30 minutes ahead at one METAR station (trained XGBoost model).
+
+    Not used for routing: it needs six hours of observations from a known
+    station, so it cannot score an arbitrary road or a later arrival time."""
+    try:  # loads pandas and xgboost: optional, and only when asked
+        from models.fog_predictor import ObservationsUnavailable, predict_station
+    except ImportError:
+        raise HTTPException(status_code=503, detail="the station model is not installed (requirements-station.txt)")
+
+    try:
+        return {"project": "FogRoute", **predict_station(station.upper())}
+    except ObservationsUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"Station prediction failed: {type(error).__name__}")

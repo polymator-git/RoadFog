@@ -108,13 +108,18 @@ async def fetch_routes():
 
     for index, route in enumerate(data["routes"]):
         geometry = route["geometry"]["coordinates"]
+        sampled_points = sample_route(geometry)
 
         routes.append({
             "route_id": index,
             "distance_km": round(route["distance"] / 1000, 2),
             "duration_minutes": round(route["duration"] / 60, 1),
             "geometry": geometry,
-            "sampled_points": sample_route(geometry),
+            "sampled_points": sampled_points,
+            "sampled_coordinates": [
+                [point["longitude"], point["latitude"]]
+                for point in sampled_points
+            ],
         })
 
     return routes

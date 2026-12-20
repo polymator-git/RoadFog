@@ -1,0 +1,5 @@
+# Runs the whole test suite. "uvicorn --reload" uses watchfiles.
+-r requirements-ingest.txt
+-r requirements-station.txt
+pytest==9.2.0
+watchfiles==1.3.0

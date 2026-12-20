@@ -1,0 +1,79 @@
+[data-level='clear'] { --level: var(--fog-clear); }
+[data-level='shallow'] { --level: var(--fog-shallow); }
+[data-level='moderate'] { --level: var(--fog-moderate); }
+[data-level='dense'] { --level: var(--fog-dense); }
+[data-level='very_dense'] { --level: var(--fog-very_dense); }
+
+.level-mark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+.level-swatch {
+  align-self: center;
+  position: relative;
+  width: 10px;
+  height: 16px;
+  border-bottom: 1.5px solid var(--ink2);
+}
+.level-swatch::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(100% * var(--h));
+  background: var(--level);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 35%, transparent);
+}
+.level-swatch[data-level='unknown']::before,
+.strip-run[data-level='unknown'] {
+  background: repeating-linear-gradient(135deg, var(--fog-unknown) 0 2px, transparent 2px 6px);
+}
+.strip {
+  position: relative;
+  height: var(--strip-height, 40px);
+}
+.strip-plot {
+  position: absolute;
+  inset: 0;
+  border-bottom: 1.5px solid var(--ink);
+}
+.strip-run {
+  position: absolute;
+  bottom: 0;
+  background: var(--level);
+  border-right: 1px solid var(--surface);
+}
+.strip-run[data-level='clear'] {
+  background: color-mix(in srgb, var(--fog-clear) 55%, var(--line));
+}
+.strip-focus {
+  position: absolute;
+  top: -6px;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+.strip-focus::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: -6px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--route);
+  border: 3px solid var(--surface);
+  box-shadow: 0 0 0 1.5px var(--ink);
+}
+.strip:focus-visible {
+  outline-offset: 6px;
+}
+.strip-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  color: var(--ink2);
+  font-size: var(--text-s);
+}

@@ -1,0 +1,17 @@
+{
+  "lat": 28.5667,
+  "lon": 77.1167,
+  "current_visibility_m": 2993.37984,
+  "temperature_c": 26.999999999999996,
+  "dewpoint_c": 16.0,
+  "dewpoint_depression_c": 6.800000000000001,
+  "relh": 66.95,
+  "wind_speed_ms": 2.057776,
+  "wind_u": 0.0,
+  "wind_v": 0.0,
+  "p01i": 0.0,
+  "hour_sin": 0.130526192220052,
+  "hour_cos": -0.1305261922200516,
+  "day_sin": -0.07304518821104743,
+  "day_cos": 0.005375731557583884
+}

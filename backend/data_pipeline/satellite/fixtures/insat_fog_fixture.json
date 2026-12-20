@@ -1,0 +1,14 @@
+{
+  "metadata": {
+    "product": "FOG",
+    "level": "L2C",
+    "resolution_km": 4,
+    "source": "fixture; not MOSDAC observation",
+    "day_night": "night"
+  },
+  "valid_time": "2026-12-19T00:00:00Z",
+  "pixels": [
+    {"lat": 28.6139, "lon": 77.2090, "fog_flag": 1, "fog_indicator": 1, "quality": "fixture_valid"},
+    {"lat": 28.6250, "lon": 77.2200, "fog_flag": 0, "fog_indicator": 0, "quality": "fixture_valid"}
+  ]
+}

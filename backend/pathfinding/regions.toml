@@ -1,0 +1,18 @@
+# Regional OSM datasets. Build one with:
+#   python -m pathfinding.ingest <region-id>
+# Extracts go to $FOGROUTE_DATA_DIR/datasets and stores to $FOGROUTE_DATA_DIR/stores
+# (default ~/.local/share/fogroute); see pathfinding/storage.py.
+
+[regions.india-northern]
+name = "India: Northern Zone (Geofabrik)"
+source_url = "https://download.geofabrik.de/asia/india/northern-zone-latest.osm.pbf"
+poly_url = "https://download.geofabrik.de/asia/india/northern-zone.poly"
+timezone = "Asia/Kolkata"
+min_connected = 0.95
+
+[regions.india]
+name = "India (Geofabrik)"
+source_url = "https://download.geofabrik.de/asia/india-latest.osm.pbf"
+poly_url = "https://download.geofabrik.de/asia/india.poly"
+timezone = "Asia/Kolkata"
+min_connected = 0.95

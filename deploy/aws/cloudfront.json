@@ -1,0 +1,25 @@
+{
+ "CallerReference": "fogroute-1797733012",
+ "Comment": "FogRoute hackathon demo (temporary)",
+ "Enabled": true,
+ "PriceClass": "PriceClass_200",
+ "DefaultRootObject": "index.html",
+ "HttpVersion": "http2and3",
+ "Origins": {"Quantity": 2, "Items": [
+  {"Id": "web-s3", "DomainName": "fogroute-web-298451421450-aps1.s3.ap-south-1.amazonaws.com", "OriginAccessControlId": "EUTZOWHF505AY",
+   "S3OriginConfig": {"OriginAccessIdentity": ""}},
+  {"Id": "api-alb", "DomainName": "fogroute-alb-555677141.ap-south-1.elb.amazonaws.com",
+   "CustomHeaders": {"Quantity": 1, "Items": [{"HeaderName": "X-Origin-Verify", "HeaderValue": "<from ~/.fogroute-deploy/origin-secret>"}]},
+   "CustomOriginConfig": {"HTTPPort": 80, "HTTPSPort": 443, "OriginProtocolPolicy": "http-only",
+     "OriginReadTimeout": 60, "OriginKeepaliveTimeout": 5}}
+ ]},
+ "DefaultCacheBehavior": {"TargetOriginId": "web-s3", "ViewerProtocolPolicy": "redirect-to-https", "Compress": true,
+   "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6",
+   "AllowedMethods": {"Quantity": 2, "Items": ["GET","HEAD"]}},
+ "CacheBehaviors": {"Quantity": 1, "Items": [{
+   "PathPattern": "/api/*", "TargetOriginId": "api-alb", "ViewerProtocolPolicy": "https-only", "Compress": true,
+   "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a503d5b4d",
+   "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+   "AllowedMethods": {"Quantity": 7, "Items": ["GET","HEAD","OPTIONS","PUT","POST","PATCH","DELETE"],
+     "CachedMethods": {"Quantity": 2, "Items": ["GET","HEAD"]}}}]}
+}

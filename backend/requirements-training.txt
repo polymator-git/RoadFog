@@ -1,0 +1,10 @@
+# Offline only: training and evaluating the fog models (train_*.py,
+# benchmark_models.py, evaluate_baseline.py, data_pipeline/). torch is large.
+-r requirements-station.txt
+charset-normalizer==3.5.3
+joblib==1.6.0
+requests==2.34.2
+scikit-learn==1.10.0
+threadpoolctl==3.8.0
+torch==2.16.0
+urllib3==2.8.1

@@ -1,0 +1,65 @@
+{
+  "trained_at_utc": "2026-12-19T23:01:33.032541+00:00",
+  "training_script": "train_xgboost_30m.py",
+  "dataset_builder": "data_pipeline/build_training_dataset.py",
+  "raw_data_source": "Iowa Environmental Mesonet ASOS, data/raw/iem_metar/METAR_*.csv (2000-01-01 to 2026-12-17, downloaded in a prior session, located and copied into this repo this session)",
+  "stations_used_for_training": [
+    "VIDP",
+    "VIAR",
+    "VILK",
+    "VEPT",
+    "VEBN",
+    "VEGY"
+  ],
+  "note_on_station_scope": "Training uses only these 6 Delhi-NCR/Gangetic-plain corridor stations (data_pipeline/build_training_dataset.py:STATIONS), not all 50 stations with real METAR data. StationModelPredictionProvider can query any of the 50 via FogPredictor.predict_station, but for stations outside this list the model is operating out-of-distribution relative to what was evaluated here.",
+  "chronological_split": {
+    "train_end": "2022-01-01T00:00:00Z",
+    "valid_end": "2024-01-01T00:00:00Z",
+    "train_rows": 346412,
+    "val_rows": 132273,
+    "test_rows": 192845
+  },
+  "features": [
+    "lat",
+    "lon",
+    "current_visibility_m",
+    "temperature_c",
+    "dewpoint_c",
+    "dewpoint_depression_c",
+    "relh",
+    "wind_speed_ms",
+    "wind_u",
+    "wind_v",
+    "p01i",
+    "hour_sin",
+    "hour_cos",
+    "day_sin",
+    "day_cos"
+  ],
+  "lookback_slots": 12,
+  "interval_minutes": 30,
+  "forecast_horizon_minutes": 30,
+  "target_definition": "target_low_visibility = target_visibility_m < 1000m, a proxy (visibility-based), not confirmed meteorological fog",
+  "honest_result_summary": {
+    "regression": "XGBoost regressor does NOT beat the persistence baseline on held-out test MAE (154.6m vs 113.8m) or RMSE (259.6m vs 277.7m favors xgboost only slightly on RMSE; MAE clearly favors persistence).",
+    "classification": "XGBoost classifier's own PR-AUC (0.982)/ROC-AUC (0.997) look strong in isolation, but the train script never computed a persistence baseline for classification. Computed here: naive persistence (predict low-vis iff currently low-vis) gets F1=0.932 (precision=0.933, recall=0.931), BEATING the trained classifier's F1=0.878 (precision=0.795, recall=0.981). The model trades precision for recall relative to persistence -- it is not a clean win, though its higher recall may have standalone value for a safety-oriented application that prefers over-warning to under-warning."
+  },
+  "priority_1_investigation": {
+    "target_definition": "Reviewed, sound: target_low_visibility = target_visibility_m < 1000m, matched via merge_asof with a +/-10min tolerance around t+30min, lead_minutes constrained to [20,40]. Strictly forward-looking; no leakage found.",
+    "leakage_check": "Sequences built per-station (df.groupby('station')), chronologically ordered, with strict internal staleness/ordering checks (build_sequences). Train/val/test split is on target_time (not observation_time), the stricter of the two boundaries. Imputation medians computed from training-period rows only. No leakage found.",
+    "threshold_selection_FIXED": "The original script evaluated classification metrics at a hardcoded 0.5 cutoff, never selected from data. Selected the F1-optimal threshold on VALIDATION data only (0.91 on raw probabilities, 0.430 after calibration) and verified on test. This alone took test F1 from 0.878 (worse than persistence's 0.932) to 0.937 (now better than persistence).",
+    "calibration_FIXED": "Fit isotonic regression on validation predictions only (never test). Test Brier score improved from 0.01542 (raw) to 0.00703 (calibrated) -- more than halved -- with negligible change to PR-AUC/ROC-AUC (rank-preserving, as expected of isotonic calibration). Saved as plain (x,y) breakpoints (xgboost_30m_calibration.json) applied via np.interp at inference, not a sklearn runtime dependency, consistent with FogPredictor's existing design.",
+    "regression_model_NOT_fixed": "XGBoost visibility regression still loses to persistence on every metric (MAE 154.6m vs 113.8m; also loses when restricted to low-visibility rows only: 92.96m vs 85.33m). This matches well-documented short-range nowcasting literature: at a 30-minute horizon, visibility is strongly autocorrelated and persistence is a notoriously hard baseline to beat without additional exogenous skill (e.g. NWP fields, satellite motion vectors) the current 15-feature set does not provide. Not pursued further per instruction not to endlessly tune -- routing does not consume this regression output anyway (StationModelPredictionProvider only uses the classifier's risk_score).",
+    "feature_engineering_not_attempted": "Explicit trend/delta features (visibility slope, humidity trend, wind change) were considered but not implemented: the threshold+calibration fix alone already produced a real, defensible improvement over persistence for the metric routing actually uses (classification), and the tree model already sees the full 12-slot raw lookback sequence (180 features), so trend information is not strictly unavailable to it, only not pre-computed. Deferred rather than tuned blindly.",
+    "final_test_metrics_after_fixes": {
+      "classification_precision": 0.9461,
+      "classification_recall": 0.9288,
+      "classification_f1": 0.9373,
+      "classification_brier_calibrated": 0.00703,
+      "persistence_classification_f1": 0.932,
+      "classification_decision_threshold": 0.43,
+      "threshold_selected_on": "validation only"
+    },
+    "baseline_before_fixes_preserved_at": "models/trained/baseline_v1/"
+  }
+}

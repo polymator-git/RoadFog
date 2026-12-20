@@ -1,3 +1,6 @@
+# Everything needed to serve the API (fog map, routing, open_meteo forecasts).
+# Building road stores: requirements-ingest.txt. Station model and satellite
+# products: requirements-station.txt. Training: requirements-training.txt.
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
@@ -9,19 +12,16 @@ httpcore==1.0.9
 httptools==0.9.0
 httpx==0.29.0
 idna==3.22
+networkx==3.7
 numpy==2.5.5
 opentelemetry-api==1.46.2
-pandas==3.1.2
 pydantic==2.14.4
 pydantic_core==2.50.5
-python-dateutil==4.0.0
 python-dotenv==1.2.4
-PyYAML==6.0.5
+scipy==1.18.1
 starlette==1.10.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzdata==2026.6
 uvicorn==0.58.0
 uvloop==0.24.0
-watchfiles==1.3.0
-websockets==17.4

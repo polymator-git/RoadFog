@@ -1,0 +1,175 @@
+:root {
+  --font: 'Google Sans Variable', system-ui, sans-serif;
+  --text-s: 0.875rem;
+  --text-m: 1rem;
+  --text-l: 1.2rem;
+  --text-xl: 1.4935rem;
+  --radius: 16px;
+  --radius-s: 10px;
+  --space: 4px;
+  --control: 48px;
+  --row: 12px;
+  --focus: #1f6feb;
+  --shadow: 0 2px 6px rgb(10 16 18 / 0.14), 0 8px 24px rgb(10 16 18 / 0.12);
+  /* Bars and cards on the map. In the dark they are darker than it, so they read as one layer above. */
+  --float: var(--surface);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  font-family: var(--font);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+:root[data-theme='dark'] {
+  --focus: #8fc0ff;
+  --shadow: 0 1px 3px rgb(0 0 0 / 0.4), 0 4px 12px rgb(0 0 0 / 0.3);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-m);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  color: inherit;
+  touch-action: manipulation;
+}
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+::selection {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+input {
+  caret-color: var(--ink);
+}
+* {
+  scrollbar-color: var(--map-line) transparent;
+}
+.icon {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.quiet {
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/*
+ * Buttons come in three strengths, and a view gets one of the first:
+ * filled (main), tonal (second) and icon.
+ * All are pills. They look 40 px tall; ::after keeps the touch target at 48.
+ */
+.main-button,
+.second-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms, scale 160ms var(--ease);
+}
+:is(.main-button, .second-button, .icon-button)::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+:is(.main-button, .second-button) > .icon {
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+}
+.main-button {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.second-button {
+  background: var(--tint);
+  color: var(--ink);
+}
+.main-button:hover:enabled {
+  background: color-mix(in srgb, var(--accent) 90%, var(--accent-ink));
+}
+.second-button:hover:enabled,
+a.second-button:hover {
+  background: color-mix(in srgb, var(--tint) 88%, var(--ink));
+}
+:is(.main-button, .second-button):active {
+  scale: 0.97;
+}
+:is(.main-button, .second-button):disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.icon-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 160ms;
+}
+.icon-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.icon-button:hover:enabled {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

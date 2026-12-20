@@ -1,0 +1,32 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Local environment and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Data stays outside the image (see Dockerfile)
+data/
+*.sqlite
+*.sqlite-*
+*.pbf
+*.poly
+!pathfinding/india.poly
+*.csv
+
+# Not needed to serve the API
+tests/
+benchmarks/
+requirements-dev.txt
+requirements-training.txt
+requirements-ingest.txt
+train_*.py
+evaluate_baseline.py
+benchmark_models.py
+Dockerfile
+.dockerignore

@@ -1,0 +1,15 @@
+# Building regional road stores (osmium) and the optional Overpass path (osmnx).
+# A server that only reads a built store does not need these.
+-r requirements.txt
+charset-normalizer==3.5.3
+geopandas==1.2.1
+osmium==4.4.0
+osmnx==2.2.0
+packaging==26.4
+pandas==3.1.2
+pyogrio==0.13.0
+pyproj==3.8.0
+python-dateutil==4.0.0
+requests==2.34.2
+shapely==2.2.0
+urllib3==2.8.1

@@ -1,0 +1,549 @@
+.map,
+.map-canvas {
+  position: absolute;
+  inset: 0;
+}
+.map {
+  --edge: 12px;
+  background: var(--land);
+  isolation: isolate;
+}
+.map .maplibregl-map {
+  font: inherit;
+}
+/* Pins, labels and popups stack among themselves, never over the controls. */
+.map-canvas {
+  z-index: 0;
+}
+.map-canvas:focus-within {
+  outline: none;
+}
+.map-failed {
+  position: absolute;
+  inset: 30% 24px auto;
+  text-align: center;
+}
+/* Everything that floats on the map sits above the sheet and follows it. */
+.map-controls,
+.map-key,
+.map .maplibregl-ctrl-bottom-right {
+  bottom: calc(var(--sheet, 0px) + var(--edge));
+  transition: bottom var(--sheet-time, 360ms) var(--ease), opacity 160ms, visibility 160ms;
+}
+.map .maplibregl-ctrl-bottom-right {
+  right: calc(var(--map-right, 0px) + 60px);
+  bottom: var(--sheet, 0px);
+}
+.map .maplibregl-ctrl-attrib {
+  margin: 0 0 10px;
+  font-size: 11px;
+  background-color: color-mix(in srgb, var(--surface) 86%, transparent);
+  color: var(--ink2);
+}
+.map .maplibregl-ctrl-attrib a {
+  color: inherit;
+}
+:root[data-theme='dark'] .maplibregl-ctrl-attrib-button {
+  filter: invert(1);
+}
+
+.map-controls {
+  position: absolute;
+  z-index: 2;
+  right: calc(var(--map-right, 0px) + var(--edge));
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+}
+.map-button {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: var(--float);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  transition: background-color 160ms, scale 160ms var(--ease);
+}
+.map-button:hover {
+  background: color-mix(in srgb, var(--float) 92%, var(--ink));
+}
+.map-button:active {
+  scale: 0.94;
+}
+.map-button[data-moved='true'] {
+  color: var(--accent-text);
+}
+.map-zoom {
+  display: grid;
+  overflow: hidden;
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.map-zoom .map-button {
+  height: 44px;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* Layers sit apart, at the top: they change the map, the rest only moves it. */
+.map-top {
+  position: absolute;
+  z-index: 3;
+  top: calc(var(--map-top, 0px) + var(--edge));
+  right: calc(var(--map-right, 0px) + var(--edge));
+  transition: opacity 160ms, visibility 160ms;
+}
+.map-top .map-button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--tint);
+  color: var(--accent-text);
+}
+.map-top .map-button .icon {
+  width: 20px;
+  height: 20px;
+}
+.map-layers {
+  position: absolute;
+  right: 0;
+  top: 52px;
+  width: 232px;
+  padding: 4px 16px;
+  border-radius: 20px;
+  background: var(--float);
+  box-shadow: var(--shadow);
+  transform-origin: 100% 0;
+  animation: map-pop 180ms var(--ease);
+}
+@keyframes map-pop {
+  from { opacity: 0; scale: 0.94; }
+}
+.map-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding-block: 7px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.map-switch + .map-switch {
+  border-top: 1px solid var(--line);
+}
+.map-switch small {
+  display: block;
+  color: var(--ink2);
+  font-size: var(--text-s);
+  line-height: 1.25;
+  margin-top: 1px;
+}
+.map-switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 42px;
+  height: 26px;
+  margin: 0;
+  border-radius: 13px;
+  background: var(--ink2);
+  cursor: pointer;
+  transition: background-color 160ms;
+}
+.map-switch input::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: 20px;
+  border-radius: 50%;
+  background: var(--surface);
+  transition: translate 180ms var(--ease);
+}
+.map-switch input:checked {
+  background: var(--accent);
+}
+.map-switch input:checked::before {
+  background: var(--accent-ink);
+  translate: 16px 0;
+}
+.map-switch input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.map-problem {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-s);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--text-s);
+}
+
+.map-key {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--map-left, 0px) + var(--edge));
+  padding: 8px 14px;
+  border-radius: 16px;
+  background: var(--float);
+  box-shadow: var(--shadow);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+.map-key p {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+}
+.map-key ul {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  column-gap: 7px;
+  row-gap: 1px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.map-key li {
+  display: contents;
+}
+.map-key li > * {
+  opacity: 0.55;
+}
+.map-key li[data-on-route='true'] > * {
+  opacity: 1;
+}
+.map-key li[data-on-route='true'] b {
+  font-weight: 650;
+}
+.map-key li b {
+  font-weight: 450;
+}
+.map-key li small {
+  color: var(--ink2);
+  font-size: var(--text-s);
+}
+.map-key li i {
+  align-self: center;
+  width: 18px;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--level, var(--fog-unknown));
+}
+.map-key li i[data-level='unknown'] { background: repeating-linear-gradient(90deg, var(--fog-unknown) 0 3px, transparent 3px 5.5px); }
+.map-key li i[data-level='moderate'] { height: 6px; }
+.map-key li i[data-level='dense'] { height: 8px; }
+.map-key li i[data-level='very_dense'] { height: 10px; }
+.map-key[data-compact='true'] {
+  padding-block: 4px;
+}
+.map-key[data-compact='true'] ul {
+  display: none;
+}
+/* Phones: one line naming the colours on this route; a tap opens the whole scale. */
+.map-key-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 132px);
+  min-height: 40px;
+  padding: 6px 10px 6px 12px;
+  border: 0;
+  border-radius: 14px;
+  color: var(--ink);
+  line-height: 1.3;
+  text-align: left;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.map-key-chip b {
+  display: block;
+}
+.map-key-chip .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--ink2);
+  rotate: 180deg;
+}
+.map-key-bands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 12px;
+}
+.map-key-bands > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.map-key-bands i {
+  width: 16px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--level, var(--fog-unknown));
+}
+.map-key-close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink2);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.map-key-close .icon {
+  width: 18px;
+  height: 18px;
+}
+.map-key:has(.map-key-close) > p {
+  padding-right: 28px;
+}
+.map-key-haze {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(var(--fog-haze) 30%, transparent 75%);
+}
+.map-key-area {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.map-key-area p {
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.map-key-area p span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.map-key-area small {
+  color: var(--ink2);
+}
+.map-key-area small[data-stale='true'] {
+  color: var(--ink);
+  font-weight: 700;
+}
+.map-key-cloud {
+  width: 16px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--fog-cloud);
+}
+
+.map-start {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 6px solid var(--ink);
+  box-shadow: 0 0 0 2px var(--surface), 0 2px 6px rgb(0 0 0 / 0.4);
+}
+.map-finish {
+  width: 44px;
+  height: 44px;
+  color: var(--ink);
+  --pin-ink: var(--surface);
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.35));
+}
+
+/* A speech bubble standing on its road: the bottom corner points at it. */
+.map-label {
+  --fill: var(--float);
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 0 11px 5px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35));
+  animation: map-label-in 260ms var(--ease);
+}
+@keyframes map-label-in {
+  from { opacity: 0; scale: 0.9; }
+}
+.map-label[data-side='left'] {
+  justify-content: flex-end;
+  padding: 0 5px 11px 0;
+}
+.map-label > span {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--fill);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.map-label > span::after {
+  content: '';
+  position: absolute;
+  top: calc(100% - 6px);
+  left: -5px;
+  width: 22px;
+  height: 17px;
+  background: var(--fill);
+  clip-path: polygon(5px 0, 100% 35%, 0 100%);
+}
+.map-label[data-side='left'] > span::after {
+  left: auto;
+  right: -5px;
+  scale: -1 1;
+}
+.map-label .icon {
+  width: 16px;
+  height: 16px;
+  margin-right: -2px;
+}
+.map-label[aria-pressed='true'] {
+  --fill: var(--route);
+  color: var(--route-ink);
+}
+.map-label:hover {
+  filter: drop-shadow(0 2px 5px rgb(0 0 0 / 0.45));
+}
+
+.map-vehicle {
+  position: relative;
+  display: block;
+  width: 26px;
+  height: 26px;
+  pointer-events: none;
+}
+.map-vehicle-dot {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--route);
+  border: 4px solid #fff;
+  box-shadow: 0 0 0 1.5px var(--route-case), 0 3px 10px rgb(0 0 0 / 0.5);
+}
+.map-vehicle-label {
+  position: absolute;
+  bottom: 34px;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--text-s);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.map-vehicle-label i {
+  font-style: normal;
+  font-weight: 500;
+}
+
+.map-pick-pin {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: 50%;
+  translate: -50% -100%;
+  pointer-events: none;
+}
+.map-pick {
+  position: absolute;
+  z-index: 4;
+  inset: auto 12px calc(12px + env(safe-area-inset-bottom));
+  max-width: 440px;
+  margin-inline: auto;
+  padding: 18px;
+  border-radius: 24px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.map-pick p {
+  margin: 0 0 14px;
+}
+.map-pick p span {
+  display: block;
+  color: var(--ink2);
+}
+.map-pick div {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+}
+.map[data-picking='true'] {
+  --sheet: 150px;
+}
+
+/* What a tap on the route says about one segment. */
+.segment-popup .maplibregl-popup-content {
+  padding: 10px 28px 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.22);
+  font-size: var(--text-s);
+}
+.segment-popup .maplibregl-popup-tip {
+  border-top-color: var(--surface);
+  border-bottom-color: var(--surface);
+}
+.segment-popup .maplibregl-popup-close-button {
+  color: var(--ink2);
+  font-size: 18px;
+  padding: 2px 8px;
+}
+.segment-popup-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 6px;
+  font-weight: 650;
+  font-size: var(--text-m, 15px);
+}
+.segment-popup-title i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--level, var(--fog-unknown));
+}
+.segment-popup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+}
+.segment-popup dl div {
+  display: contents;
+}
+.segment-popup dt {
+  color: var(--ink2);
+}
+.segment-popup dd {
+  margin: 0;
+}
+/* Above the route time labels, which are markers too. */
+.maplibregl-popup.segment-popup {
+  z-index: 5;
+}

@@ -1,0 +1,149 @@
+/* Cards that float on the map. */
+.float-card {
+  position: absolute;
+  z-index: 2;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 16px;
+  right: 16px;
+  background: var(--float);
+  box-shadow: var(--shadow);
+}
+.panel .float-card {
+  position: relative;
+  inset: auto;
+  flex: none;
+  margin: 16px 16px 0;
+  background: var(--surface2);
+  box-shadow: none;
+}
+
+.search-pill {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: calc(100% - 32px);
+  height: 56px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--ink2);
+  font-size: 1.0625rem;
+  text-align: left;
+  cursor: pointer;
+}
+.search-pill span {
+  flex: 1;
+}
+
+.directions {
+  padding: 4px 0;
+  border-radius: 20px;
+}
+.directions-end {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  height: 46px;
+  padding: 0 60px 0 16px;
+  border: 0;
+  border-radius: 16px;
+  background: none;
+  font-size: 1.0625rem;
+  text-align: left;
+  cursor: pointer;
+}
+.directions-end > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.directions-end[data-empty='true'] {
+  color: var(--ink2);
+}
+.directions-end > i,
+.directions-end > .icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+/* The same ring that marks the start on the map. */
+.directions-end > i {
+  border: 5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--accent);
+  scale: 0.85;
+}
+.directions-end > .icon {
+  color: var(--accent-text);
+}
+/* Three dots join the ends; the hairline starts after them. */
+.directions-end:first-child::before {
+  content: '';
+  position: absolute;
+  top: 38px;
+  left: 24.5px;
+  width: 3px;
+  height: 17px;
+  background: radial-gradient(circle, var(--ink2) 1.4px, transparent 1.6px) 0 0 / 3px 6px;
+}
+.directions-end:first-child::after {
+  content: '';
+  position: absolute;
+  bottom: -0.5px;
+  left: 50px;
+  right: 60px;
+  height: 1px;
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+.directions > .icon-button {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  translate: 0 -50%;
+}
+
+.directions-head header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+.directions-head h1 {
+  flex: 1;
+  font-size: 1.375rem;
+  font-weight: 500;
+}
+.icon-button.tonal {
+  width: 34px;
+  height: 34px;
+  background: var(--surface2);
+}
+.icon-button.tonal::after {
+  inset: -6px;
+}
+.icon-button.tonal .icon {
+  width: 19px;
+  height: 19px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  /* Room for the focus ring and the touch target inside the scroller. */
+  margin: -6px -16px;
+  padding: 6px 16px;
+}
+.actions > button {
+  flex: none;
+}
+.panel .actions {
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+  padding: 0;
+  overflow: visible;
+}

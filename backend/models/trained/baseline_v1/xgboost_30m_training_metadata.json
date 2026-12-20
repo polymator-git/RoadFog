@@ -1,0 +1,47 @@
+{
+  "trained_at_utc": "2026-12-19T23:01:33.032541+00:00",
+  "training_script": "train_xgboost_30m.py",
+  "dataset_builder": "data_pipeline/build_training_dataset.py",
+  "raw_data_source": "Iowa Environmental Mesonet ASOS, data/raw/iem_metar/METAR_*.csv (2000-01-01 to 2026-12-17, downloaded in a prior session, located and copied into this repo this session)",
+  "stations_used_for_training": [
+    "VIDP",
+    "VIAR",
+    "VILK",
+    "VEPT",
+    "VEBN",
+    "VEGY"
+  ],
+  "note_on_station_scope": "Training uses only these 6 Delhi-NCR/Gangetic-plain corridor stations (data_pipeline/build_training_dataset.py:STATIONS), not all 50 stations with real METAR data. StationModelPredictionProvider can query any of the 50 via FogPredictor.predict_station, but for stations outside this list the model is operating out-of-distribution relative to what was evaluated here.",
+  "chronological_split": {
+    "train_end": "2022-01-01T00:00:00Z",
+    "valid_end": "2024-01-01T00:00:00Z",
+    "train_rows": 346412,
+    "val_rows": 132273,
+    "test_rows": 192845
+  },
+  "features": [
+    "lat",
+    "lon",
+    "current_visibility_m",
+    "temperature_c",
+    "dewpoint_c",
+    "dewpoint_depression_c",
+    "relh",
+    "wind_speed_ms",
+    "wind_u",
+    "wind_v",
+    "p01i",
+    "hour_sin",
+    "hour_cos",
+    "day_sin",
+    "day_cos"
+  ],
+  "lookback_slots": 12,
+  "interval_minutes": 30,
+  "forecast_horizon_minutes": 30,
+  "target_definition": "target_low_visibility = target_visibility_m < 1000m, a proxy (visibility-based), not confirmed meteorological fog",
+  "honest_result_summary": {
+    "regression": "XGBoost regressor does NOT beat the persistence baseline on held-out test MAE (154.6m vs 113.8m) or RMSE (259.6m vs 277.7m favors xgboost only slightly on RMSE; MAE clearly favors persistence).",
+    "classification": "XGBoost classifier's own PR-AUC (0.982)/ROC-AUC (0.997) look strong in isolation, but the train script never computed a persistence baseline for classification. Computed here: naive persistence (predict low-vis iff currently low-vis) gets F1=0.932 (precision=0.933, recall=0.931), BEATING the trained classifier's F1=0.878 (precision=0.795, recall=0.981). The model trades precision for recall relative to persistence -- it is not a clean win, though its higher recall may have standalone value for a safety-oriented application that prefers over-warning to under-warning."
+  }
+}
