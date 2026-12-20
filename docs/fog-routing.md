@@ -168,3 +168,41 @@ colour is its band's colour and that the chart's exposure matches the route's.
   fog-risk term changes the choice.
 - Simulated scenarios use fixed geometry on the Delhi–Chandigarh corridor and
   are deterministic for the same road store.
+
+## 6. Deployment status (20 December 2026, 11:15 UTC)
+
+Live at https://frontend-ashy-psi-90.vercel.app (Vercel frontend and `/api`
+proxy) in front of ECS service `fogroute-backend`, task definition revision 2:
+image `fogroute-backend:v3-india-fog` (commit `ef723fa`), `FOGROUTE_STORES=india`,
+`station_model` with Open-Meteo fallback, synthetic fog disabled except the
+labelled `demo_scenario`. Frontend follow-up `2980238` deployed the same day.
+
+Checks before the switch:
+
+| Check | Result |
+| --- | --- |
+| Production fetches its own forecasts | yes: a new-area route (Jodhpur → Bikaner) raised its call counter from 766 to 954 with all 523 segments forecast; no quota refusals in 24 h. Its budget (8,000/day, 2,000/h, 550/min) is separate from the test machine's |
+| Staged road store | S3 copy downloaded back: SHA-256 `1420d9cd…1633` matches, SQLite `quick_check` ok |
+| Image | ECR digest `sha256:0b9b485c…913c` equals the local build; arm64/linux; all 84 backend source files identical to commit `ef723fa` |
+| Rollback | old task serves until the new one is healthy (minimum healthy 100%); circuit breaker with automatic rollback turned on; script rolls back to the previous revision if the service does not stabilise; revision 1 (`v2-s3data`, `india-northern`) kept |
+| Resources | 2 GB task: peak 1.26 GB on a 2,090 km search; 17.7 GB disk free with the 1.27 GB store; no new AWS resources |
+
+Rollout: about 2.5 minutes, no downtime. The new task downloaded the store from
+S3 in about 4 s and was ready 6 s after starting.
+
+Tested on the public site after deploying:
+
+- Delhi–Agra 211 km 2 h 42 min, Agra–Jaipur 268 km 3 h 58 min, Delhi–Chandigarh
+  265 km 4 h 15 min, Delhi–Jaipur 263 km 4 h 30 min: all real forecasts, a
+  recommended route each, 3–5 s. Delhi–Kathmandu is refused as outside India.
+- All four demo scenarios, the frozen-at-departure comparison and the 150 m
+  variant give the same decisions and break-even weights as locally (0.58, none,
+  0.49, 7.28, 0.95); the segment popup, legend, cost table and visibility profile
+  work; no console errors or failed requests.
+
+Known behaviour: just after a restart the forecast store is empty, so a burst
+of searches over new areas can exceed the 550-calls-a-minute pacing. Those
+segments are then shown as "no forecast" and no route is recommended, for up to
+a minute, rather than being guessed (seen once for Delhi–Lucknow, fine a minute
+later). The call counter restarts with each new task; Open-Meteo counts calls
+per address, and each task has its own.
