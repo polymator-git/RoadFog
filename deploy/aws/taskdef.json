@@ -1,0 +1,28 @@
+{
+  "family": "fogroute-backend",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "1024",
+  "memory": "2048",
+  "runtimePlatform": {"cpuArchitecture": "ARM64", "operatingSystemFamily": "LINUX"},
+  "executionRoleArn": "arn:aws:iam::298451421450:role/fogroute-ecs-execution",
+  "taskRoleArn": "arn:aws:iam::298451421450:role/fogroute-ecs-task",
+  "containerDefinitions": [{
+    "name": "backend",
+    "image": "298451421450.dkr.ecr.ap-south-1.amazonaws.com/fogroute-backend:v2-s3data",
+    "essential": true,
+    "portMappings": [{"containerPort": 8000, "protocol": "tcp"}],
+    "environment": [
+      {"name": "FOGROUTE_DATA_BUCKET", "value": "fogroute-data-298451421450-aps1"},
+      {"name": "FOGROUTE_DEFAULT_EXPOSURE_MODEL", "value": "station_model"},
+      {"name": "FOGROUTE_ALLOW_SYNTHETIC_EXPOSURE", "value": "0"},
+      {"name": "AWS_DEFAULT_REGION", "value": "ap-south-1"}
+    ],
+    "healthCheck": {
+      "command": ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=4)\" || exit 1"],
+      "interval": 30, "timeout": 5, "retries": 3, "startPeriod": 120
+    },
+    "logConfiguration": {"logDriver": "awslogs", "options": {
+      "awslogs-group": "/ecs/fogroute-backend", "awslogs-region": "ap-south-1", "awslogs-stream-prefix": "backend"}}
+  }]
+}

@@ -1,0 +1,2 @@
+# Only for fetching runtime data from S3 inside AWS (fetch_data.py).
+boto3==1.45.5
