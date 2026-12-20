@@ -51,6 +51,11 @@
   color: var(--ink2);
   font-size: 0.9375rem;
 }
+/* On a phone the clock times take their own line, instead of wrapping to the right. */
+.shell:not(.shell-wide) .a-time span {
+  flex-basis: 100%;
+  margin-left: 0;
+}
 .a-summary .a-caution {
   display: flex;
   align-items: center;

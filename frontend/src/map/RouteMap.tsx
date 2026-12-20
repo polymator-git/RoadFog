@@ -11,6 +11,7 @@ import { nameOf } from '../lib/geocode'
 import { LEVEL_LABEL, type JourneyView, type RouteView } from '../lib/journey'
 import { conditionAt } from '../lib/playback'
 import { clockOf, duration, shortDuration } from '../lib/time'
+import { useMedia, WIDE } from '../lib/useMedia'
 import { useForecastTime, useJourney } from '../state/journeyContext'
 import { useNavigation } from '../state/navigationContext'
 import type { Fix } from '../lib/positionSource'
@@ -176,6 +177,7 @@ export default function RouteMap({ insets }: { insets: Insets }) {
   const [height, setHeight] = useState(0)
   const [moved, setMoved] = useState(false)
   const [spots, setSpots] = useState<LabelSpot[]>([])
+  const wide = useMedia(WIDE)
   const picking = screen === 'pick'
   const navigating = navRoutes !== null
   const onTrip = screen === 'trip' || screen === 'playback' || navigating
@@ -331,7 +333,7 @@ export default function RouteMap({ insets }: { insets: Insets }) {
       if (h - top - bottom < 130 || w - left - right < 130) return
       const tall = h - top - bottom > 320
       map.fitBounds(bounds, {
-        padding: { top: top + (tall ? 52 : 40), bottom: bottom + (tall && showing ? 84 : showing ? 58 : 36), left: left + 40, right: right + 40 },
+        padding: { top: top + (tall ? 52 : 40), bottom: bottom + (tall && showing ? 84 : showing ? 78 : 36), left: left + 40, right: right + 40 },
         maxZoom: 12.5,
         duration: animate && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 700 : 0,
       })
@@ -394,7 +396,7 @@ export default function RouteMap({ insets }: { insets: Insets }) {
               selectedId,
               project,
               view: { left: left + 8, top: top + 8, right: w - right - 64, bottom: h - bottom - 12 },
-              taken: [...around(start, 16, 16), ...around(finish, 46, 6), { left, right: left + 250, top: h - bottom - 84, bottom: h - bottom }],
+              taken: [...around(start, 16, 16), ...around(finish, 46, 6), { left, right: left + 250, top: h - bottom - (wide && h - top - bottom >= 320 ? 210 : 84), bottom: h - bottom }],
             })
           : []
       setSpots(next)
@@ -421,7 +423,7 @@ export default function RouteMap({ insets }: { insets: Insets }) {
     }
     // `start` and `finish` follow from the routes and the form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, routes, layers.others, selectedId, start?.[0], start?.[1], finish?.[0], finish?.[1], top, right, bottom, left])
+  }, [map, routes, layers.others, selectedId, wide, start?.[0], start?.[1], finish?.[0], finish?.[1], top, right, bottom, left])
 
   // --- choosing a point ---
 

@@ -23,17 +23,17 @@ function Switch({ label, note, checked, disabled, onChange }: { label: string; n
   )
 }
 
-const PARTLY = 'Blank where there is no forecast'
+const PARTLY = 'Blank where unknown'
 
 function fogNote({ status, field }: Weather): string | undefined {
-  if (status === 'loading') return 'Along the routes while the area loads'
-  if (!field?.has.fog) return 'Known along the routes only'
+  if (status === 'loading') return 'Loading the area'
+  if (!field?.has.fog) return 'Along the routes only'
   return field.source.fog_coverage < 1 ? PARTLY : undefined
 }
 
 function cloudNote({ status, field }: Weather): string | undefined {
   if (status === 'loading') return 'Loading'
-  if (!field?.has.clouds) return 'No cloud forecast for this area'
+  if (!field?.has.clouds) return 'No forecast here'
   return field.frames.some((f) => f.values.clouds.includes(null)) ? PARTLY : undefined
 }
 
@@ -144,6 +144,9 @@ export function MapControls({ map, onFit, moved, room }: ControlsProps) {
 export function MapKey({ view, route, compact }: { view: JourneyView; route: RouteView; compact: boolean }) {
   const { field, layers, weather } = useJourney()
   const { time } = useForecastTime()
+  // On phones the key is one line until it is tapped: the map matters more.
+  const wide = useMedia(WIDE)
+  const [open, setOpen] = useState(false)
   const onRoute = new Set(route.runs.map((run) => run.level))
   const levels = BANDS.map((b) => b.id as FogLevel).concat(onRoute.has('unknown') ? ['unknown'] : [])
   const stale = view.forecast?.stale ?? false
@@ -153,11 +156,37 @@ export function MapKey({ view, route, compact }: { view: JourneyView; route: Rou
   const clouds = layers.clouds && area?.has.clouds === true
   const hour = area && frameAt(area, time ?? Date.parse(route.api.departure))
   if (route.runs.length === 0 && !fog && !fogArea && !clouds && !stale && !view.synthetic) return null
+  const title = view.synthetic ? 'Simulated fog, not a forecast' : stale ? 'Old fog forecast' : null
+  if (!wide && !open) {
+    return (
+      <button type="button" className="map-key map-key-chip" aria-expanded={false} aria-label="Show what the route colours mean" onClick={() => setOpen(true)}>
+        <span>
+          {title && <b>{title}</b>}
+          <span className="map-key-bands">
+            {levels
+              .filter((level) => onRoute.has(level))
+              .map((level) => (
+                <span key={level}>
+                  <i data-level={level} />
+                  {LEVEL_LABEL[level]}
+                </span>
+              ))}
+          </span>
+        </span>
+        <Icon name="down" />
+      </button>
+    )
+  }
   return (
-    <div className="map-key" data-compact={compact}>
+    <div className="map-key" data-compact={compact && wide}>
+      {!wide && (
+        <button type="button" className="map-key-close" aria-label="Hide what the route colours mean" onClick={() => setOpen(false)}>
+          <Icon name="close" />
+        </button>
+      )}
       <p>
         {fog && <i className="map-key-haze" />}
-        <b>{view.synthetic ? 'Simulated fog, not a forecast' : stale ? 'Old fog forecast' : 'Predicted visibility'}</b>
+        <b>{title ?? 'Predicted visibility'}</b>
         {fog && <span>at {clockOf(time === null ? route.api.departure : regionIso(time))}</span>}
       </p>
       {levels.length > 0 && (
