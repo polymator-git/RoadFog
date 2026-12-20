@@ -144,7 +144,9 @@ Once a route is chosen it can be followed with live GPS navigation (feature 6),
 or replayed with "Play forecast", which moves the vehicle along the route on a
 forecast clock and shows the conditions it is expected to meet.
 
-<img src="docs/images/home.png" alt="Home screen with the map, place search, example trips and fog demos" width="300">
+<p align="center">
+  <img src="docs/images/home.png" alt="Home screen with the map, place search, example trips and fog demos" width="300">
+</p>
 
 *The main interface: search for a destination and plan a trip.*
 
@@ -156,7 +158,9 @@ shallow, moderate, dense and very dense (< 50 m). A chart shows the expected
 visibility from start to finish. Missing forecasts are reported as
 *unknown*, never as clear.
 
-<img src="docs/images/visibility-profile.png" alt="Visibility chart along the Delhi to Chandigarh route" width="300">
+<p align="center">
+  <img src="docs/images/visibility-profile.png" alt="Visibility chart along the Delhi to Chandigarh route" width="300">
+</p>
 
 *Live forecast along Delhi → Chandigarh on 20 December 2026: moderate fog, down
 to about 350 m, for 4.4 km near Ambala.*
@@ -195,7 +199,9 @@ Routes are coloured by forecast visibility, and a fog layer shows the forecast
 over the map. Tapping any segment shows its visibility, fog intensity,
 forecast time, arrival time and road.
 
-<img src="docs/images/segment-popup.png" alt="Popup on a dense-fog segment showing 80 m visibility" width="300">
+<p align="center">
+  <img src="docs/images/segment-popup.png" alt="Popup on a dense-fog segment showing 80 m visibility" width="300">
+</p>
 
 *The fastest route turns red where it crosses dense fog near Ambala. This view
 uses the app's built-in simulated-fog example, labelled in the app as "Simulated
@@ -221,7 +227,9 @@ Every recommendation comes with a breakdown for each route:
 FogRoute explains in plain words why each route lost and at what fog weight it
 would win, and shows which route wins across a range of weights.
 
-<img src="docs/images/cost-breakdown.png" alt="Cost table comparing three routes" width="300">
+<p align="center">
+  <img src="docs/images/cost-breakdown.png" alt="Cost table comparing three routes" width="300">
+</p>
 
 *The route comparison. A 17-minute detour avoids 30 minutes of fog risk
 (simulated fog).*
@@ -247,7 +255,9 @@ and no turn-by-turn instructions**.
   leave the route. It is labelled SIMULATED on the map and in the panel, and
   the server is told the positions are simulated.
 
-<img src="docs/images/navigation-reroute.png" alt="Navigation panel after a reroute: on route, rerouted once, 34 minutes and 34 km left" width="300">
+<p align="center">
+  <img src="docs/images/navigation-reroute.png" alt="Navigation panel after a reroute: on route, rerouted once, 34 minutes and 34 km left" width="300">
+</p>
 
 *After leaving the route, navigation replans from the new position. Captured
 in headless Chrome at phone size, using the app's "Simulate drive" mode.
