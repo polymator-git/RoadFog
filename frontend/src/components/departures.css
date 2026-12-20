@@ -32,7 +32,7 @@
   width: 58%;
   min-height: 2px;
   border-radius: 3px 3px 0 0;
-  background: var(--fog-light);
+  background: var(--fog-shallow);
 }
 .departures-bar[data-best='true'] {
   background: var(--accent);

@@ -1,23 +1,12 @@
 import type { ApiRoute, ApiSegment, Choices, DepartureOption, ForecastInfo, OptimizeResponse, Recommendation } from '../api/types'
 import { metresBetween, nearestPlace, PLACES, type Place } from './places'
+import { bandOf, isDense, isFog, type FogLevel } from './visibility'
 
 // Turns an API response into what the interface draws: named routes, each split
 // into stretches of similar predicted fog.
 
-export type FogLevel = 'none' | 'light' | 'moderate' | 'dense' | 'unknown'
-
-export const LEVEL_LABEL: Record<FogLevel, string> = {
-  none: 'Minimal',
-  light: 'Light',
-  moderate: 'Moderate',
-  dense: 'Dense',
-  unknown: 'No forecast',
-}
-
-/** Height of each level in a fog strip, so level never depends on colour alone. */
-export const LEVEL_HEIGHT: Record<FogLevel, number> = { none: 0.14, light: 0.42, moderate: 0.7, dense: 1, unknown: 1 }
-
-export const isFog = (level: FogLevel) => level === 'light' || level === 'moderate' || level === 'dense'
+export type { FogLevel } from './visibility'
+export { isFog, LEVEL_HEIGHT, LEVEL_LABEL } from './visibility'
 
 export interface Stretch {
   level: FogLevel
@@ -49,6 +38,7 @@ export interface RouteView {
   stretches: Stretch[]
   /** Metres of road where fog is predicted at the time of driving it. */
   fogM: number
+  /** Metres in dense or very dense fog (visibility under 200 m). */
   denseM: number
   forecast: 'full' | 'partial' | 'none'
 }
@@ -72,6 +62,8 @@ export interface JourneyView {
   synthetic: boolean
   /** False when the fog model's units have no fixed scale, so levels are relative to this trip. */
   absoluteLevels: boolean
+  /** Exposure is fog-risk seconds, on the same scale as travel time, so it can be told in minutes. */
+  timeUnits: boolean
   /** Exposure per second that counts as the densest fog. */
   levelScale: number
   notes: string[]
@@ -84,11 +76,21 @@ export interface JourneyView {
 
 const ABSORB_BELOW_S = 150
 
-export function levelOf(segment: Pick<ApiSegment, 'exposure' | 'exposure_status' | 'duration_s'>, scale: number): FogLevel {
+/**
+ * A segment's level is the visibility band predicted there, at the time it is
+ * driven. Only exposure without a visibility (the synthetic test model) falls
+ * back to its rate: the share of the densest fog, at the server's same steps.
+ */
+export function levelOf(
+  segment: Pick<ApiSegment, 'exposure' | 'exposure_status' | 'duration_s' | 'visibility_band' | 'predicted_visibility_m'>,
+  scale: number,
+): FogLevel {
   if (segment.exposure_status !== 'ok' || segment.exposure === null) return 'unknown'
+  if (segment.visibility_band && segment.visibility_band !== 'unknown') return segment.visibility_band
+  if (segment.predicted_visibility_m !== undefined && segment.predicted_visibility_m !== null) return bandOf(segment.predicted_visibility_m)
   const intensity = segment.duration_s > 0 ? segment.exposure / segment.duration_s / scale : 0
-  if (intensity < 0.05) return 'none'
-  if (intensity < 1 / 3) return 'light'
+  if (intensity < 0.05) return 'clear'
+  if (intensity < 1 / 3) return 'shallow'
   return intensity < 2 / 3 ? 'moderate' : 'dense'
 }
 
@@ -198,7 +200,7 @@ export function buildRoute(api: ApiRoute, title: string, scale: number): RouteVi
     runs,
     stretches: absorbShort(runs).map((stretch) => describe(stretch, api)),
     fogM: sum(runs, isFog),
-    denseM: sum(runs, (level) => level === 'dense'),
+    denseM: sum(runs, isDense),
     forecast: runs.length === 0 || unknownM > api.length_m * 0.95 ? 'none' : unknownM > 0 ? 'partial' : 'full',
   }
 }
@@ -249,7 +251,8 @@ function nameRoutes(routes: RouteView[]) {
 export function buildJourney(response: OptimizeResponse, analysis: OptimizeResponse | null): JourneyView {
   // Synthetic units are fog-seconds (intensity × seconds), so intensity is 0–1.
   // Another model's units may not be; then levels are scaled to this trip's peak.
-  const absolute = response.provenance.exposure.units.includes('fog-seconds')
+  const timeUnits = response.objective?.fog_risk_on_time_scale ?? false
+  const absolute = timeUnits || response.provenance.exposure.units.includes('fog-seconds')
   const rates = response.routes.flatMap((r) =>
     (r.segments ?? []).map((s) => (s.exposure !== null && s.duration_s > 0 ? s.exposure / s.duration_s : 0)),
   )
@@ -283,6 +286,7 @@ export function buildJourney(response: OptimizeResponse, analysis: OptimizeRespo
     outdated: response.forecast?.stale ?? false,
     synthetic: response.synthetic_exposure,
     absoluteLevels: absolute,
+    timeUnits,
     levelScale: scale,
     notes: [
       ...(cutShort ? ['The search ran out of time, so there may be other good routes that are not shown.'] : []),

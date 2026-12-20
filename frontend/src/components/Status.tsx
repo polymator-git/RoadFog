@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ApiErrorKind } from '../api/errors'
-import { forecastProblemText, tripTitle } from '../lib/describe'
+import { coverageText, forecastProblemText, tripTitle } from '../lib/describe'
 import { clockOf } from '../lib/time'
 import { TIME_BUDGET_S, useJourney } from '../state/journeyContext'
 import { Icon } from './Icon'
@@ -9,7 +9,9 @@ import './status.css'
 const ERRORS: Record<ApiErrorKind, { title: string; help: string }> = {
   unreachable: { title: 'Can’t reach the routing server', help: 'Check your connection and that the FogRoute server is running, then try again.' },
   timeout: { title: 'The search took too long', help: 'Long trips take the most work. Try again, or allow a shorter detour.' },
-  outside_coverage: { title: 'That trip is outside the map', help: 'This server has no road map for one of those places. FogRoute covers India only.' },
+  // Worded per trip by coverageText; these are only fallbacks.
+  outside_india: { title: 'That place is outside India', help: 'FogRoute plans drives within India. Choose a start and destination in India.' },
+  outside_coverage: { title: 'That trip is outside the road map', help: 'This server has no road map for one of those places yet.' },
   too_large: { title: 'That trip is too long to plan', help: 'Split it into shorter legs and plan each one.' },
   roads_unavailable: { title: 'Road data is offline', help: 'The server is running but can’t read its road map. Try again in a few minutes.' },
   no_forecast_model: { title: 'No fog forecast on this server', help: 'Routes can’t be compared without one. Ask whoever runs the server to turn a fog model on.' },
@@ -59,12 +61,14 @@ function Loading() {
 
 /** Everything that is not a result: loading, failures and searches that found nothing. */
 export function Status() {
-  const { phase, error, response, search, go } = useJourney()
+  const { phase, error, response, search, go, trip } = useJourney()
   if (phase === 'loading') return <Loading />
   if (phase !== 'error' && phase !== 'empty') return null
   const text =
     phase === 'error'
-      ? ERRORS[error?.kind ?? 'server']
+      ? error && (error.kind === 'outside_india' || error.kind === 'outside_coverage')
+        ? coverageText(error, trip)
+        : ERRORS[error?.kind ?? 'server']
       : (EMPTY[response?.status ?? ''] ?? { title: 'No route found', help: 'Change the trip and try again.' })
   return (
     <div className="status" role="alert">

@@ -1,3 +1,4 @@
+import type { ApiError } from '../api/errors'
 import { hasSize, PRIORITIES, VEHICLES, type TripForm } from '../state/journeyContext'
 import type { DepartureAdvice, JourneyView, RouteView, Stretch } from './journey'
 import { clockOf, clockSince, distance, duration, regionIso, signed } from './time'
@@ -8,6 +9,46 @@ import { clockOf, clockSince, distance, duration, regionIso, signed } from './ti
 
 export const tripTitle = (form: TripForm) =>
   form.origin && form.destination ? `${form.origin.name} to ${form.destination.name}` : 'Plan a trip'
+
+/**
+ * Why the server refused a trip for where it is: a place outside India, or a
+ * place in India that this server's road map does not reach yet. The two need
+ * different answers, so they are never worded the same.
+ */
+export function coverageText(error: ApiError, form: TripForm): { title: string; help: string } {
+  const roles = ['origin', 'destination'] as const
+  const name = (role: (typeof roles)[number]) => form[role]?.name ?? (role === 'origin' ? 'The start' : 'The destination')
+  const failing = (test: (p: { in_india: boolean; covered: boolean }) => boolean) =>
+    roles.filter((role) => error.points[role] && test(error.points[role]))
+  if (error.kind === 'outside_india') {
+    const abroad = failing((p) => !p.in_india)
+    return {
+      title: abroad.length === 1 ? `${name(abroad[0])} is outside India` : 'These places are outside India',
+      help: 'FogRoute plans drives within India. Choose a start and destination in India.',
+    }
+  }
+  const uncovered = failing((p) => !p.covered)
+  if (uncovered.length === 1) {
+    const place = name(uncovered[0])
+    return {
+      title: `No road map for ${place} yet`,
+      help: `${place} is in India, but this server’s road map doesn’t reach it yet. Choose a place inside the area it covers.`,
+    }
+  }
+  if (uncovered.length === 2) {
+    return {
+      title: 'No road map for these places yet',
+      help: 'Both places are in India, but this server’s road map doesn’t reach them yet.',
+    }
+  }
+  if (roles.every((role) => error.points[role]?.covered)) {
+    return {
+      title: 'These places are on different road maps',
+      help: 'This server can’t yet plan a drive from one of its road maps to another.',
+    }
+  }
+  return { title: 'That trip is outside the road map', help: 'This server has no road map for one of those places.' }
+}
 
 export function preferenceText(form: TripForm): string {
   const sized = hasSize(form.vehicle) && Object.values(form.size).some((x) => x)
@@ -28,6 +69,7 @@ export function exposureShort(route: RouteView, view: JourneyView): string {
   if (view.outdated && value !== null) return 'Old forecast'
   if (value === null) return route.forecast === 'none' ? 'No forecast' : 'Forecast incomplete'
   if (value < 1) return 'No fog predicted'
+  if (view.timeUnits) return isLittle(value, view) ? 'Little fog risk' : `${duration(value)} fog risk`
   return isLittle(value, view) ? 'Little fog' : `Exposure ${score(value)}`
 }
 
@@ -143,7 +185,7 @@ export function reasonText(view: JourneyView, trip: TripForm): string {
 /** "Visibility down to 350 m". Rounded: forecasts are not that exact. */
 export function visibilityText(metres: number | null): string | null {
   if (metres === null) return null
-  const shown = metres >= 10_000 ? 'over 10 km' : metres >= 1000 ? `about ${(metres / 1000).toFixed(1)} km` : `about ${Math.max(50, Math.round(metres / 50) * 50)} m`
+  const shown = metres >= 10_000 ? 'over 10 km' : metres >= 1000 ? `about ${(metres / 1000).toFixed(1)} km` : metres < 200 ? `about ${Math.max(10, Math.round(metres / 10) * 10)} m` : `about ${Math.round(metres / 50) * 50} m`
   return `Visibility down to ${shown}`
 }
 

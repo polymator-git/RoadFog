@@ -43,7 +43,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
-from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, RouteMetrics, objective
+from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, RouteMetrics, exposure_reference, objective
 from .evaluation import RouteEvaluation, evaluate_route
 from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
@@ -227,8 +227,8 @@ def optimise_departure(
     base_eval = evaluate_route(context.graph, fastest.path, context.start, context.travel_time,
                                context.exposure, policy=context.policy)
     base = base_eval.metrics
-    exposure_ref = opts.exposure_ref or base.exposure or 1.0
-    if opts.exposure_ref is None and not base.exposure:
+    exposure_ref, problem = exposure_reference(base, opts.exposure_ref or None, context.exposure)
+    if problem:
         warnings.add("baseline exposure is zero or unknown; exposure scale set to 1")
     scales = ReferenceScales.from_baseline(base, exposure_ref)
     drive_limit = max(opts.detour.limit_s(base), 1.0)

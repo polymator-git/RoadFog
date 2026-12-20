@@ -21,8 +21,8 @@ describe.each(Object.values(DESIGNS))('$theme', ({ theme, colors: c, fog }) => {
     ['route label', theme === 'dark' ? c.routeCase : '#ffffff', c.route],
   ])('%s is readable', (_, ink, ground) => expect(contrast(ink, ground)).toBeGreaterThanOrEqual(4.5))
   it('the route stands out from the map', () => expect(contrast(c.route, c.land)).toBeGreaterThanOrEqual(3))
-  it('fog steps differ in lightness', () => {
-    const steps = [fog.light, fog.moderate, fog.dense].map(luminance)
-    for (let i = 1; i < 3; i++) expect(Math.abs(steps[i] - steps[i - 1])).toBeGreaterThan(0.05)
+  it('fog bands darken step by step, so they never depend on hue alone', () => {
+    const steps = [fog.shallow, fog.moderate, fog.dense, fog.very_dense].map(luminance)
+    for (let i = 1; i < steps.length; i++) expect(steps[i - 1] - steps[i]).toBeGreaterThan(0.05)
   })
 })

@@ -25,7 +25,19 @@ class GraphTooLargeError(ValueError):
 
 
 class CoverageError(ValueError):
-    """No configured dataset covers the requested points."""
+    """No configured dataset covers the requested points.
+
+    ``code`` is ``outside_india`` when a point is not in India at all, else
+    ``outside_coverage``. ``points`` says, per role (``origin``,
+    ``destination``), whether that point is in India and on a built road map.
+    """
+
+    def __init__(self, message: str, *, code: str = "outside_coverage",
+                 points: dict[str, dict] | None = None, regions: list[str] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.points = points or {}
+        self.regions = regions or []
 
 
 @dataclass(frozen=True)

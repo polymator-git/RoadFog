@@ -6,24 +6,32 @@ nothing is estimated here, and nothing says a route is safe.
 """
 
 from .geo import edge_profile, point_at
+from .visibility import STATION_FOG_LIKELY, band
 
-# Share of the exposure index (0 to 1) at which a stretch counts as light,
-# moderate and dense. The same steps the web client draws.
-LEVELS = ((2 / 3, "dense"), (1 / 3, "moderate"), (0.05, "light"))
+# Stretches are cut by the visibility bands of ``pathfinding.visibility``
+# (IMD fog categories) whenever the forecast gives a visibility. Only exposure
+# without one falls back to its rate: the synthetic intensity (0 to 1) at
+# these shares, named like the bands.
+LEVELS = ((2 / 3, "dense"), (1 / 3, "moderate"), (0.05, "shallow"))
 SPEED_NOTE = ("Slower driving in low visibility is a provisional assumption of this service, not an official or "
               "recommended speed.")
 EPSILON = 1e-9
 
 
-def fog_level(cost: float | None, seconds: float, absolute: bool) -> str | None:
-    """``none``, ``light``, ``moderate``, ``dense`` or ``unknown``; ``None`` when the
-    exposure's units have no fixed scale."""
+def fog_level(cost: float | None, seconds: float, absolute: bool, prediction=None) -> str | None:
+    """A band id of ``pathfinding.visibility`` (``clear`` ... ``very_dense``) or
+    ``unknown``; ``None`` when neither a visibility nor a fixed scale says."""
     if cost is None:
         return "unknown"
+    if prediction is not None and prediction.visibility_m is not None:
+        return band(prediction.visibility_m).id
+    if prediction is not None and prediction.coverage == "model_prediction" and prediction.risk_score is not None:
+        # P(visibility < 1 km): density unknown, so likely fog is the least of the fog bands.
+        return "shallow" if prediction.risk_score >= 100 * STATION_FOG_LIKELY else "clear"
     if not absolute:
         return None
     rate = cost / seconds if seconds > 0 else 0.0
-    return next((name for least, name in LEVELS if rate >= least), "none")
+    return next((name for least, name in LEVELS if rate >= least), "clear")
 
 
 def fog_stretches(graph, evaluation, predictions, offsets, *, synthetic: bool, stale: bool, iso) -> list[dict]:
@@ -36,7 +44,7 @@ def fog_stretches(graph, evaluation, predictions, offsets, *, synthetic: bool, s
     metres = 0.0
     for k, t in enumerate(evaluation.traversals):
         p = predictions[k] if predictions is not None else None
-        level = fog_level(t.exposure.cost, t.duration_s, absolute)
+        level = fog_level(t.exposure.cost, t.duration_s, absolute, p)
         edge = graph.edges[t.edge_id]
         profile = edge_profile(edge.geometry)
         end = point_at(edge.geometry, profile, t.end_fraction)

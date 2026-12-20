@@ -1,6 +1,7 @@
 export type ApiErrorKind =
   | 'unreachable'
   | 'timeout'
+  | 'outside_india'
   | 'outside_coverage'
   | 'too_large'
   | 'roads_unavailable'
@@ -8,18 +9,24 @@ export type ApiErrorKind =
   | 'invalid'
   | 'server'
 
+/** For coverage refusals: per trip end, whether it is in India and on the server's road map. */
+export type PointCoverage = Partial<Record<'origin' | 'destination', { in_india: boolean; covered: boolean }>>
+
 export class ApiError extends Error {
   readonly kind: ApiErrorKind
+  readonly points: PointCoverage
 
-  constructor(kind: ApiErrorKind, message: string) {
+  constructor(kind: ApiErrorKind, message: string, points: PointCoverage = {}) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
+    this.points = points
   }
 }
 
 const KIND_BY_CODE: Record<string, ApiErrorKind> = {
   backend_unreachable: 'unreachable',
+  outside_india: 'outside_india',
   outside_coverage: 'outside_coverage',
   graph_too_large: 'too_large',
   storage_unavailable: 'roads_unavailable',
@@ -37,8 +44,8 @@ export function errorFromBody(status: number, body: unknown): ApiError {
     return new ApiError('invalid', first?.msg ?? 'The request was not valid.')
   }
   if (detail && typeof detail === 'object') {
-    const { code = '', message = '' } = detail as { code?: string; message?: string }
-    return new ApiError(KIND_BY_CODE[code] ?? 'server', message)
+    const { code = '', message = '', points } = detail as { code?: string; message?: string; points?: PointCoverage }
+    return new ApiError(KIND_BY_CODE[code] ?? 'server', message, points ?? {})
   }
   if (status === 504) return new ApiError('timeout', 'The routing server took too long.')
   if (status === 502) return new ApiError('unreachable', 'The routing server is not reachable.')

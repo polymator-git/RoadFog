@@ -4,6 +4,21 @@
 
 T includes waiting before departure, D is metres, R is the evaluator's
 additive exposure. J is a ranking aid, never a probability or safety score.
+
+Reference scales. T_ref and D_ref are the fastest route's time and length.
+R_ref depends on R's units:
+
+- R in seconds of driving (the ``severity`` fog-risk formula, an evaluator
+  with ``time_units``): R_ref = T_ref. Then
+
+      J(P) * T_ref = w_T * T(P) + w_R * R(P)     (w_D = 0)
+
+  i.e. ranking by travel time plus lambda = w_R / w_T times the fog-risk
+  seconds: "a minute in fog of severity s costs as much as lambda * s extra
+  minutes of driving", the same on every trip.
+- any other units: R_ref = the fastest route's exposure (1 when it has none).
+  This makes the exposure term relative to that route's own fog, so how much
+  a given patch of fog matters depends on the trip; kept for the older indices.
 """
 
 import math
@@ -96,6 +111,18 @@ def objective(
                          f"exposure {metrics.exposure_status}; not weighted")
     exposure = weights.exposure * metrics.exposure / scales.exposure
     return Objective(time + distance + exposure, time, distance, exposure, True)
+
+
+def exposure_reference(base: RouteMetrics, explicit: float | None, exposure) -> tuple[float, str | None]:
+    """R_ref for a query whose fastest route is ``base`` (see the module notes),
+    and a warning when it had to fall back to 1."""
+    if explicit is not None:
+        return explicit, None
+    if getattr(exposure, "time_units", False):
+        return max(base.total_s, 1.0), None
+    if base.exposure:
+        return base.exposure, None
+    return 1.0, "fastest route has zero or unknown exposure; exposure scale set to 1"
 
 
 @dataclass(frozen=True)

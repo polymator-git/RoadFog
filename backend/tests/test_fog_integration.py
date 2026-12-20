@@ -20,8 +20,10 @@ from data_pipeline.satellite.insat import InsatJsonFixture
 from pathfinding import api, environment, navigation
 from pathfinding.costs import ObjectiveWeights, ReferenceScales
 from pathfinding.environment import (
-    EXPOSURE_FORMULAS, OpenMeteoPredictionProvider, combined_fog_seconds, forecast_exposure, visibility_fog_seconds)
+    EXPOSURE_FORMULAS, OpenMeteoPredictionProvider, combined_fog_seconds, forecast_exposure, severity_risk_seconds,
+    visibility_fog_seconds)
 from pathfinding.evaluation import evaluate_route
+from pathfinding.visibility import severity as fog_severity
 from pathfinding.forecast import FogPrediction, PredictionQuery
 from pathfinding.geo import edge_profile, point_at
 from pathfinding.prediction import MockFogProvider, PredictionExposureEvaluator, graph_cells, probability_seconds
@@ -354,7 +356,7 @@ def test_clear_air_has_no_fog_exposure_under_the_default_index(forecast):
     p = ask(provider(), NOW)
     assert visibility_fog_seconds(p, 100.0) == 0.0
     assert combined_fog_seconds(p, 100.0) > 5.0  # why "combined" is not the default
-    assert all("fog-seconds" in units for _, units in EXPOSURE_FORMULAS.values())  # the frontend's fixed 0-1 scale
+    assert severity_risk_seconds(p, 100.0) == 0.0  # the default: no fog risk at 1 km and beyond
 
 
 def test_one_download_serves_concurrent_requests(forecast):
@@ -591,18 +593,27 @@ def test_open_meteo_plan_end_to_end(open_meteo):
     assert r["status"] == "ok" and r["recommended"]
     assert r["synthetic_exposure"] is False and not any("SYNTHETIC" in w for w in r["warnings"])
     assert r["provenance"]["exposure"] == {"model": "open_meteo", "source": "prediction:open-meteo",
-                                           "units": "heuristic fog-seconds (visibility index)", "synthetic": False,
+                                           "units": "fog-risk seconds (visibility severity)", "synthetic": False,
                                            "calibrated_probability": False, "grid_deg": 0.1}
     assert r["coverage"]["roads"]["status"] == "connected" and r["coverage"]["forecast"]["status"] == "full"
     assert r["provenance"]["travel_time"] == "visibility_adjusted_free_flow"
     assert "reduced by uncalibrated factors" in r["disclaimer"]
     assert asked_once(open_meteo)  # one download for the whole corridor, none per road
     route = r["routes"][0]
-    assert route["exposure"]["value"] == pytest.approx(0.975 * route["drive_s"], rel=1e-2)
-    assert route["fog_summary"] == {"minimum_visibility_m": 300, "high_or_severe_segments": route["edges"],
-                                    "unknown_segments": 0, "overall_severity": "SEVERE"}
+    # 300 m is moderate fog: severity(300) fog-risk seconds per second driven
+    assert route["exposure"]["value"] == pytest.approx(fog_severity(300.0) * route["drive_s"], rel=1e-2)
+    summary = route["fog_summary"]
+    assert summary["minimum_visibility_m"] == 300 and summary["worst_band"] == "moderate"
+    assert summary["low_visibility_s"] == pytest.approx(route["drive_s"], rel=1e-3)
+    assert summary["first_low_visibility"]["after_s"] == 0 and summary["unknown_segments"] == 0
+    # The objective is travel time plus fog weight x fog-risk seconds, both in seconds.
+    cost = route["cost_breakdown"]
+    assert cost["time_s"] == pytest.approx(route["total_s"], rel=1e-3)
+    assert cost["fog_s"] == pytest.approx(cost["fog_weight"] * route["exposure"]["value"], rel=1e-3)
+    assert cost["total_s"] == pytest.approx(cost["time_s"] + cost["fog_s"], rel=1e-3)
     for s in route["segments"]:
-        assert s["severity"] == "SEVERE" and s["data_source"] == "open-meteo"
+        assert s["visibility_band"] == "moderate" and s["data_source"] == "open-meteo"
+        assert s["fog_risk_rate"] == pytest.approx(fog_severity(300.0), abs=1e-3)
         # The forecast hour is the one nearest to when the vehicle is there.
         assert abs(datetime.fromisoformat(s["data_valid_time"]) - datetime.fromisoformat(s["entry"])) <= timedelta(minutes=31)
 
@@ -632,8 +643,8 @@ def test_outage_gives_an_unranked_route_not_a_clear_one(open_meteo):
     assert asked_once(open_meteo)  # an outage is not asked about again
     assert r["coverage"]["roads"]["status"] == "connected" and r["coverage"]["forecast"]["status"] == "none"
     assert r["routes"][0]["exposure"]["value"] is None and r["routes"][0]["exposure"]["status"] != "ok"
-    assert r["routes"][0]["fog_summary"]["overall_severity"] == "UNKNOWN"
-    assert all(s["severity"] == "UNKNOWN" for s in r["routes"][0]["segments"])
+    assert r["routes"][0]["fog_summary"]["worst_band"] == "unknown"
+    assert all(s["visibility_band"] == "unknown" and s["fog_risk_rate"] is None for s in r["routes"][0]["segments"])
 
 
 @pytest.mark.parametrize("late", [timedelta(0), timedelta(days=20)], ids=["outage", "beyond the forecast"])

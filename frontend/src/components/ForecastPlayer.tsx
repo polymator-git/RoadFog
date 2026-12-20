@@ -20,7 +20,7 @@ function Readout({ route }: { route: RouteView }) {
   const seconds = (at - Date.parse(route.api.departure)) / 1000
   const { moment, level, expired } = conditionAt(route, view?.forecast, at)
   const near = moment && nearestPlace({ lat: moment.point[0], lon: moment.point[1] }, 25_000)
-  const known = level === 'none' ? 'no fog predicted' : level === 'unknown' ? 'no forecast here' : `${LEVEL_LABEL[level].toLowerCase()} fog predicted`
+  const known = level === 'clear' ? 'no fog predicted' : level === 'unknown' ? 'no forecast here' : `${LEVEL_LABEL[level].toLowerCase()} predicted`
   return (
     <dl className="player-readout">
       <div>

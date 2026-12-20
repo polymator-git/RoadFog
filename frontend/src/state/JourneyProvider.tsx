@@ -5,6 +5,7 @@ import type { OptimizeRequest, OptimizeResponse } from '../api/types'
 import { readField, replayRoute } from '../lib/fogField'
 import { ForecastClock } from '../lib/forecastClock'
 import { buildJourney } from '../lib/journey'
+import { PLACES } from '../lib/places'
 import { rememberTrip } from '../lib/recent'
 import { regionIso } from '../lib/time'
 import { areaAround, readWeather } from '../lib/weatherField'
@@ -229,7 +230,7 @@ export function JourneyProvider({ client, initialForm, children }: Props) {
       if (!isComplete(wanted)) return
       const trip = settleNow(wanted)
       dispatch({ type: 'request', body: buildRequest(trip), trip, keepAnalysis: false })
-      if (trip.origin && trip.destination) rememberTrip({ origin: trip.origin, destination: trip.destination })
+      if (trip.origin && trip.destination && !trip.demo) rememberTrip({ origin: trip.origin, destination: trip.destination })
       go('trip')
     },
     [go],
@@ -247,7 +248,8 @@ export function JourneyProvider({ client, initialForm, children }: Props) {
       back,
       update: (patch) => dispatch({ type: 'update', patch }),
       setPlace: (target, place) => {
-        dispatch({ type: 'update', patch: { [target]: place } })
+        // A new place is a real trip: the simulation is for its own trip only.
+        dispatch({ type: 'update', patch: { [target]: place, demo: null } })
         const other = target === 'origin' ? 'destination' : 'origin'
         if (form[other]) go('plan')
         else go('search', other)
@@ -277,8 +279,26 @@ export function JourneyProvider({ client, initialForm, children }: Props) {
       setSnap: (snap) => dispatch({ type: 'snap', snap }),
       setTryDeparture: (departure) => dispatch({ type: 'try', departure }),
       setLayers: (patch) => dispatch({ type: 'layers', patch }),
+      scenarios: client.scenarios ? (signal) => client.scenarios!(signal) : null,
+      startDemo: (scenario, settings) => {
+        const place = (name: string, at: { lat: number; lon: number }) => PLACES.find((p) => p.name === name) ?? { name, area: '', ...at }
+        const next: TripForm = {
+          ...form,
+          origin: place(scenario.origin, scenario.origin_point),
+          destination: place(scenario.destination, scenario.destination_point),
+          when: 'now',
+          demo: {
+            scenario: scenario.id,
+            title: scenario.title,
+            visibilityM: settings?.visibilityM ?? null,
+            snapshot: settings?.snapshot ?? false,
+          },
+        }
+        dispatch({ type: 'update', patch: next })
+        plan(next)
+      },
     }),
-    [state, form, analysis, screen, clock, weather, view, selected, shown, go, back, plan],
+    [state, form, analysis, screen, clock, weather, view, selected, shown, go, back, plan, client],
   )
 
   return <JourneyContext value={journey}>{children}</JourneyContext>

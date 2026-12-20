@@ -1,5 +1,5 @@
 import type { FeatureCollection } from 'geojson'
-import { LngLatBounds, Map as MapLibre, Marker, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl'
+import { LngLatBounds, Map as MapLibre, Marker, Popup, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
@@ -14,7 +14,8 @@ import { clockOf, duration, shortDuration } from '../lib/time'
 import { useForecastTime, useJourney } from '../state/journeyContext'
 import { LABEL, placeLabels, type Box, type LabelSpot } from './labels'
 import { MapControls, MapKey } from './MapControls'
-import { buildMapStyle, FOG, FOG_LAYER, fogFeatures, fogFilter, KEEP_CLEAR, ROUTE_HIT_LAYER, routeFeatures, ROUTES, type MapContent } from './mapStyle'
+import { segmentInfo } from '../lib/fogProfile'
+import { buildMapStyle, FOG, FOG_LAYER, fogFeatures, fogFilter, KEEP_CLEAR, ROUTE_HIT_LAYER, routeFeatures, ROUTES, SEGMENT_HIT_LAYER, SEGMENTS, segmentFeatures, type MapContent } from './mapStyle'
 import type { Insets } from './MapView'
 import { useWeatherLayers, WeatherContent } from './weatherLayers'
 import './map.css'
@@ -68,7 +69,7 @@ function Vehicle({ map, route }: { map: MapLibre; route: RouteView }) {
       <span className="map-vehicle" data-waiting={waiting}>
         <span className="map-vehicle-label">
           {waiting ? `Leaves ${clockOf(route.api.departure)}` : arrived ? `Arrived ${clockOf(route.api.arrival)}` : clockOf(moment.clock)}
-          {!waiting && !arrived && level !== 'none' && <i data-level={level}>{LEVEL_LABEL[level]}</i>}
+          {!waiting && !arrived && level !== 'clear' && <i data-level={level}>{LEVEL_LABEL[level]}</i>}
         </span>
         <span className="map-vehicle-dot" />
       </span>
@@ -111,6 +112,23 @@ function RouteLabel({ route, view, selected, side }: { route: RouteView; view: J
 const NO_ROUTES: RouteView[] = []
 const START_VIEW = { center: [76.9, 29.75] as [number, number], zoom: 6.7 }
 const toLngLat = (at: [number, number]): [number, number] => [at[1], at[0]]
+
+/** Built as DOM, never HTML, so names from the map data cannot inject markup. */
+function popupContent(info: NonNullable<ReturnType<typeof segmentInfo>>): HTMLElement {
+  const root = document.createElement('div')
+  const title = root.appendChild(document.createElement('p'))
+  title.className = 'segment-popup-title'
+  title.dataset.level = info.level
+  title.appendChild(document.createElement('i'))
+  title.append(info.title)
+  const list = root.appendChild(document.createElement('dl'))
+  for (const [term, value] of info.rows) {
+    const row = list.appendChild(document.createElement('div'))
+    row.appendChild(document.createElement('dt')).textContent = term
+    row.appendChild(document.createElement('dd')).textContent = value
+  }
+  return root
+}
 
 export default function RouteMap({ insets }: { insets: Insets }) {
   const design = useDesign()
@@ -189,6 +207,7 @@ export default function RouteMap({ insets }: { insets: Insets }) {
   useEffect(() => {
     Object.assign(content.current, { routes, shown: drawn })
     map?.getSource<GeoJSONSource>(ROUTES)?.setData(routeFeatures(routes, drawn))
+    map?.getSource<GeoJSONSource>(SEGMENTS)?.setData(segmentFeatures(drawn))
   }, [map, routes, drawn])
 
   useEffect(() => {
@@ -221,22 +240,39 @@ export default function RouteMap({ insets }: { insets: Insets }) {
       // Where routes share the road, a tap moves on to one that is not selected yet.
       return hits.find((hit) => hit.properties.route !== selectedId) ?? hits[0]
     }
-    const onClick = (event: { point: { x: number; y: number }; originalEvent: MouseEvent }) => {
+    let popup: Popup | null = null
+    const onClick = (event: { point: { x: number; y: number }; lngLat: { lng: number; lat: number }; originalEvent: MouseEvent }) => {
       if ((event.originalEvent.target as Element).closest('.map-label')) return
       const hit = at(event)
-      if (hit && hit.properties.route !== selectedId) select(String(hit.properties.route))
+      if (hit && hit.properties.route !== selectedId) {
+        select(String(hit.properties.route))
+        return
+      }
+      // On the selected route: what is forecast on that segment, at the time it is driven.
+      const segment = drawn && map.getLayer(SEGMENT_HIT_LAYER)
+        ? map.queryRenderedFeatures([event.point.x, event.point.y], { layers: [SEGMENT_HIT_LAYER] })[0]
+        : undefined
+      const info = segment && drawn ? segmentInfo(drawn.api, Number(segment.properties.i)) : null
+      popup?.remove()
+      if (!info) return
+      popup = new Popup({ closeButton: true, maxWidth: '280px', className: 'segment-popup' })
+        .setLngLat(event.lngLat)
+        .setDOMContent(popupContent(info))
+        .addTo(map)
     }
     const onMove = (event: { point: { x: number; y: number } }) => {
-      map.getCanvas().style.cursor = at(event) ? 'pointer' : ''
+      const onSegment = drawn && map.getLayer(SEGMENT_HIT_LAYER) && map.queryRenderedFeatures([event.point.x, event.point.y], { layers: [SEGMENT_HIT_LAYER] }).length > 0
+      map.getCanvas().style.cursor = at(event) || onSegment ? 'pointer' : ''
     }
     map.on('click', onClick)
     map.on('mousemove', onMove)
     return () => {
+      popup?.remove()
       map.off('click', onClick)
       map.off('mousemove', onMove)
       map.getCanvas().style.cursor = ''
     }
-  }, [map, picking, select, selectedId])
+  }, [map, picking, select, selectedId, drawn])
 
   // --- camera ---
 

@@ -12,7 +12,6 @@ const answer = (changes: Partial<ForecastFieldResponse> = {}): ForecastFieldResp
   status: 'partial', synthetic: false, provider: 'open-meteo', weather_model: 'best_match', retrieved_at: '2026-12-20T08:00:00+00:00',
   age_s: 0, stale: false, valid_from: '2026-12-20T00:00:00+00:00', valid_to: '2026-12-27T00:00:00+00:00', fog_coverage: 0.83,
   grid: { south: 29, west: 76, step_deg: 0.25, rows: 2, columns: 3 },
-  classes: [{ level: 'none', from_index: 0 }, { level: 'light', from_index: 5 }, { level: 'moderate', from_index: 33.3 }, { level: 'dense', from_index: 66.7 }],
   frames: [8, 9, 10].map((hour) => ({
     valid_time: `2026-12-20T${String(hour).padStart(2, '0')}:00:00+00:00`,
     cloud_cover_percent: [100, 100, 100, 0, 0, 0], visibility_m: [300, 300, 300, 20000, 20000, null], fog_index: [97, 97, 97, 0, 0, null],
@@ -32,20 +31,23 @@ describe('the area forecast', () => {
     expect(at('12:00')).toBeNull()
   })
 
-  it('classifies fog as the routes are, with unknown apart from none', () => {
-    expect([null, 0, 4.9, 5, 40, 90].map((x) => fogClass(field.source, x))).toEqual(['unknown', 'none', 'none', 'light', 'moderate', 'dense'])
+  it('classifies fog by visibility as the routes are, with unknown apart from clear', () => {
+    expect([null, 20_000, 1000, 999, 500, 499, 200, 199, 50, 49].map((x) => fogClass(x))).toEqual(
+      ['unknown', 'clear', 'clear', 'shallow', 'shallow', 'moderate', 'moderate', 'dense', 'dense', 'very_dense'],
+    )
   })
 
   it('paints known squares only, with north at the top', () => {
     const [w, h] = [30, 20]
     const pixels = resample(field.source, field.frames[0].values.fog, w, h)
     const pixel = (x: number, y: number) => pixels[y * w + x]
-    expect(pixel(2, h - 1)).toBeCloseTo(97)
-    expect(pixel(2, 0)).toBeCloseTo(0)
+    expect(pixel(2, h - 1)).toBeCloseTo(300)
+    expect(pixel(2, 0)).toBeCloseTo(20_000)
     for (let x = 20; x < w; x++) expect(pixel(x, 2)).toBeNaN()
-    expect(opacityOf(field.source, 'fog', NaN)).toBe(0)
-    expect(opacityOf(field.source, 'fog', 97)).toBeGreaterThan(opacityOf(field.source, 'fog', 10))
-    expect(opacityOf(field.source, 'clouds', 100)).toBeGreaterThan(opacityOf(field.source, 'clouds', 40))
+    expect(opacityOf('fog', NaN)).toBe(0)
+    expect(opacityOf('fog', 20_000)).toBe(0)
+    expect(opacityOf('fog', 100)).toBeGreaterThan(opacityOf('fog', 800))
+    expect(opacityOf('clouds', 100)).toBeGreaterThan(opacityOf('clouds', 40))
     expect(corners(field.source)[0]).toEqual([76, 29.5])
   })
 

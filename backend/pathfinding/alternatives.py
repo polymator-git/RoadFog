@@ -42,7 +42,7 @@ real fog, and it is never a probability.
 import time
 from dataclasses import dataclass, field, replace
 
-from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, RouteMetrics, objective
+from .costs import DetourBounds, Objective, ObjectiveWeights, ReferenceScales, RouteMetrics, exposure_reference, objective
 from .evaluation import RouteEvaluation, evaluate_route
 from .schemas import EdgeId, PathResult
 from .search.context import SearchContext
@@ -327,11 +327,9 @@ def generate_alternatives(context: SearchContext, preferences: Preferences = Pre
     if not base_eval.valid:
         raise AssertionError(f"fastest route failed verification: {base_eval.problems}")
     base = base_eval.metrics
-    exposure_ref = prefs.exposure_ref
-    if exposure_ref is None:
-        exposure_ref = base.exposure if base.exposure else 1.0
-        if base.exposure is None:
-            warnings.add("fastest route has unknown exposure; exposure scale set to 1")
+    exposure_ref, problem = exposure_reference(base, prefs.exposure_ref, context.exposure)
+    if problem and base.exposure is None:
+        warnings.add("fastest route has unknown exposure; exposure scale set to 1")
     scales = ReferenceScales.from_baseline(base, exposure_ref)
     horizon = max(prefs.detour.limit_s(base), 1.0)  # a trip whose ends snap together still gets a horizon
     warnings.update(fastest.path.warnings)

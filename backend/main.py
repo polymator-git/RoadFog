@@ -17,6 +17,7 @@ from models.fog_estimator import estimate_fog_favourability
 from pathfinding.api import router as routing_router
 from pathfinding.background_refresh import BackgroundRefresher
 from pathfinding.environment import register_open_meteo, register_station_model
+from pathfinding.scenarios import register_demo_scenarios
 from pathfinding.forecast_field import router as field_router
 from pathfinding.navigation import router as navigation_router
 from pathfinding.regions import load_regions, store_path
@@ -81,6 +82,7 @@ app.include_router(navigation_router)
 app.include_router(field_router)
 _provider = register_open_meteo()
 _station_model = register_station_model(_provider)
+register_demo_scenarios()  # simulated, always labelled; see pathfinding/scenarios.py
 _refresher = BackgroundRefresher(_provider)
 
 

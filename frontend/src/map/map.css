@@ -193,26 +193,44 @@
   margin: 0;
 }
 .map-key ul {
-  display: flex;
-  gap: 12px;
-  margin: 3px 0 0;
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  column-gap: 7px;
+  row-gap: 1px;
+  margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
 .map-key li {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  display: contents;
+}
+.map-key li > * {
+  opacity: 0.55;
+}
+.map-key li[data-on-route='true'] > * {
+  opacity: 1;
+}
+.map-key li[data-on-route='true'] b {
+  font-weight: 650;
+}
+.map-key li b {
+  font-weight: 450;
+}
+.map-key li small {
+  color: var(--ink2);
+  font-size: var(--text-s);
 }
 .map-key li i {
-  width: 14px;
+  align-self: center;
+  width: 18px;
   height: 5px;
+  border-radius: 2px;
   background: var(--level, var(--fog-unknown));
 }
-.map-key li i[data-level='none'] { background: var(--route); }
 .map-key li i[data-level='unknown'] { background: repeating-linear-gradient(90deg, var(--fog-unknown) 0 3px, transparent 3px 5.5px); }
-.map-key li i[data-level='moderate'] { height: 7px; }
-.map-key li i[data-level='dense'] { height: 9px; }
+.map-key li i[data-level='moderate'] { height: 6px; }
+.map-key li i[data-level='dense'] { height: 8px; }
+.map-key li i[data-level='very_dense'] { height: 10px; }
 .map-key[data-compact='true'] {
   padding-block: 4px;
 }
@@ -401,4 +419,52 @@
 }
 .map[data-picking='true'] {
   --sheet: 150px;
+}
+
+/* What a tap on the route says about one segment. */
+.segment-popup .maplibregl-popup-content {
+  padding: 10px 28px 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.22);
+  font-size: var(--text-s);
+}
+.segment-popup .maplibregl-popup-tip {
+  border-top-color: var(--surface);
+  border-bottom-color: var(--surface);
+}
+.segment-popup .maplibregl-popup-close-button {
+  color: var(--ink2);
+  font-size: 18px;
+  padding: 2px 8px;
+}
+.segment-popup-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 6px;
+  font-weight: 650;
+  font-size: var(--text-m, 15px);
+}
+.segment-popup-title i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--level, var(--fog-unknown));
+}
+.segment-popup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+}
+.segment-popup dl div {
+  display: contents;
+}
+.segment-popup dt {
+  color: var(--ink2);
+}
+.segment-popup dd {
+  margin: 0;
 }

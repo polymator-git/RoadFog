@@ -1,6 +1,6 @@
 import { demoFogPatches } from '../lib/demoFog'
 import { ApiError, errorFromBody } from './errors'
-import type { FogPatch, ForecastFieldResponse, LatLon, OptimizeRequest, OptimizeResponse, RoutingStatus } from './types'
+import type { FogPatch, ForecastFieldResponse, LatLon, OptimizeRequest, OptimizeResponse, RoutingStatus, ScenarioCatalogue } from './types'
 
 export interface Plan {
   response: OptimizeResponse
@@ -18,6 +18,8 @@ export interface RoutingClient {
   prewarm(origin: LatLon, destination: LatLon): void
   /** Clouds and fog over an area (south, west, north, east) between two times. */
   weather(area: [number, number, number, number], start: string, end: string, signal: AbortSignal): Promise<ForecastFieldResponse>
+  /** The simulated fog scenarios the server can route through, if any. */
+  scenarios?(signal: AbortSignal): Promise<ScenarioCatalogue>
 }
 
 const BASE = '/api/v1'
@@ -85,7 +87,8 @@ export function createHttpClient(): RoutingClient {
 
   return {
     async optimize(body, signal) {
-      const patches = await samplePatches(body, signal)
+      // A named simulation is sent as it is; it is never a stand-in for a forecast.
+      const patches = body.exposure?.model ? null : await samplePatches(body, signal)
       const full = patches ? { ...body, exposure: { patches } } : body
       const response = await request<OptimizeResponse>('/optimize-route', post(full), body.options.time_budget_s * 1000 + GRACE_MS, signal)
       return { response, field: response.synthetic_exposure ? patches : null }
@@ -100,6 +103,9 @@ export function createHttpClient(): RoutingClient {
         weather.set(query, { at: Date.now(), answer })
       }
       return answer
+    },
+    scenarios(signal) {
+      return request<ScenarioCatalogue>('/demo/scenarios', {}, 10_000, signal)
     },
     prewarm(origin, destination) {
       // Only speeds up the next search, so a failure here is not worth reporting.

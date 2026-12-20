@@ -1,5 +1,5 @@
 import { adviceText, exposureShort, fogLengthText, peakExposure, forecastText, reasonText, score, versus, visibilityText, whereText } from '../lib/describe'
-import { isFog, type RouteView } from '../lib/journey'
+import { isFog, LEVEL_LABEL, type RouteView } from '../lib/journey'
 import { clockOf, clockSince, distance, duration, plusSeconds } from '../lib/time'
 import { useMedia, WIDE } from '../lib/useMedia'
 import { detourFor, useJourney } from '../state/journeyContext'
@@ -170,7 +170,15 @@ export function RouteDetails() {
     ['Driving', duration(route.api.drive_s)],
     ['Distance', distance(route.api.length_m)],
     ['Road with fog predicted', fogLengthText(route)],
-    ['Exposure score', score(route.api.exposure.value)],
+    view.timeUnits
+      ? ['Fog risk', route.api.exposure.value === null ? 'unknown' : `${duration(route.api.exposure.value)} (fog-risk time)`]
+      : ['Exposure score', score(route.api.exposure.value)],
+    ...(route.api.fog_summary
+      ? ([
+          ['Under 1 km visibility', duration(route.api.fog_summary.low_visibility_s)],
+          ['Worst predicted', route.api.fog_summary.worst_band === 'unknown' ? 'No forecast' : LEVEL_LABEL[route.api.fog_summary.worst_band]],
+        ] as [string, string][])
+      : []),
   ]
   const source = forecastText(view)
   return (

@@ -1,7 +1,8 @@
-[data-level='none'] { --level: var(--fog-none); }
-[data-level='light'] { --level: var(--fog-light); }
+[data-level='clear'] { --level: var(--fog-clear); }
+[data-level='shallow'] { --level: var(--fog-shallow); }
 [data-level='moderate'] { --level: var(--fog-moderate); }
 [data-level='dense'] { --level: var(--fog-dense); }
+[data-level='very_dense'] { --level: var(--fog-very_dense); }
 
 .level-mark {
   display: inline-flex;
@@ -43,8 +44,8 @@
   background: var(--level);
   border-right: 1px solid var(--surface);
 }
-.strip-run[data-level='none'] {
-  background: var(--line);
+.strip-run[data-level='clear'] {
+  background: color-mix(in srgb, var(--fog-clear) 55%, var(--line));
 }
 .strip-focus {
   position: absolute;

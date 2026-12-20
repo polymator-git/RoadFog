@@ -72,13 +72,35 @@ class RegionRegistry:
         Routes crossing region boundaries are not supported yet.
         """
         built = self.available()
-        covering = [
-            p for p in map(self.provider, built)
-            if p.covers(origin) and p.covers(destination)
-        ]
+        providers = [self.provider(r) for r in built]
+        covering = [p for p in providers if p.covers(origin) and p.covers(destination)]
         if not covering:
-            # Region ids only: this message reaches API clients, paths must not.
-            raise CoverageError(
-                f"no built region covers both origin and destination (built: {', '.join(built) or 'none'})"
-            )
+            raise self._coverage_error(providers, {"origin": origin, "destination": destination})
         return min(covering, key=lambda p: (p.meta["area_km2"], p.region))
+
+    def _coverage_error(self, providers: list[RegionalGraphProvider], points: dict[str, Coordinate]) -> CoverageError:
+        """Says which point is the problem and why. Region names only: this
+        reaches API clients, so it must not carry paths."""
+        from .country import in_india
+        names = [self.configs[p.region].name if p.region in self.configs else p.region for p in providers]
+        facts = {role: {"in_india": in_india(point), "covered": any(p.covers(point) for p in providers)}
+                 for role, point in points.items()}
+        both = " and ".join(points)
+        abroad = [role for role, f in facts.items() if not f["in_india"]]
+        if abroad:
+            which = both if len(abroad) == len(points) else abroad[0]
+            return CoverageError(f"The {which} {'are' if len(abroad) > 1 else 'is'} outside India. "
+                                 "FogRoute plans drives within India.",
+                                 code="outside_india", points=facts, regions=names)
+        uncovered = [role for role, f in facts.items() if not f["covered"]]
+        maps = ", ".join(names) or "none"
+        if not providers:
+            message = "This server has no road map installed."
+        elif uncovered:
+            which = both if len(uncovered) == len(points) else uncovered[0]
+            message = (f"The {which} {'are' if len(uncovered) > 1 else 'is'} in India but outside the road map"
+                       f" this server has ({maps}).")
+        else:
+            message = (f"The {both} are on different road maps ({maps}), and routes between road maps are"
+                       " not supported yet.")
+        return CoverageError(message, code="outside_coverage", points=facts, regions=names)

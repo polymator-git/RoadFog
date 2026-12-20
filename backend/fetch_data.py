@@ -11,12 +11,21 @@ from pathlib import Path
 
 import boto3
 
-# S3 key -> path under FOGROUTE_DATA_DIR
-FILES = (
-    "stores/india-northern.v2.sqlite",
+# S3 key -> path under FOGROUTE_DATA_DIR. Road stores are chosen by
+# FOGROUTE_STORES (comma-separated region ids from pathfinding/regions.toml).
+OBSERVATIONS = (
     "observations/METAR_2025_2026.csv",
     "observations/north_india_stations.csv",
 )
+STORE_SUFFIX = ".v2.sqlite"  # pathfinding.storage.STORE_SUFFIX
+DEFAULT_STORES = "india-northern"
+
+
+def files() -> list[str]:
+    regions = [r.strip() for r in os.environ.get("FOGROUTE_STORES", DEFAULT_STORES).split(",") if r.strip()]
+    if not regions:
+        raise ValueError("FOGROUTE_STORES names no road store")
+    return [f"stores/{region}{STORE_SUFFIX}" for region in regions] + list(OBSERVATIONS)
 
 
 def main() -> int:
@@ -26,7 +35,7 @@ def main() -> int:
         return 0
     root = Path(os.environ.get("FOGROUTE_DATA_DIR", "/data"))
     s3 = boto3.client("s3")
-    for key in FILES:
+    for key in files():
         target = root / key
         target.parent.mkdir(parents=True, exist_ok=True)
         size = s3.head_object(Bucket=bucket, Key=key)["ContentLength"]

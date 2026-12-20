@@ -37,7 +37,15 @@ export interface OptimizeRequest {
     wait_weight: number
   }
   vehicle: VehicleSpec
-  exposure?: { model?: string; patches?: FogPatch[]; coverage_hours?: number }
+  exposure?: {
+    model?: string
+    patches?: FogPatch[]
+    coverage_hours?: number
+    /** `demo_scenario` only: a simulated scenario, never a forecast. */
+    scenario?: string
+    scenario_visibility_m?: number | null
+    scenario_snapshot?: boolean
+  }
   options: {
     alternatives: number
     max_routes?: number
@@ -73,6 +81,92 @@ export interface ApiSegment {
   geometry_start: number
   /** Only from models with a point forecast. */
   predicted_visibility_m?: number | null
+  /** Band of the visibility scale (IMD fog categories) or `unknown`. */
+  visibility_band?: VisibilityBandId | 'unknown'
+  /** Fog-risk seconds per second driven here. */
+  fog_risk_rate?: number | null
+  /** The station model's P(visibility < 1 km); it predicts no visibility. */
+  fog_probability?: number | null
+  /** The forecast time the prediction is for: when the vehicle is expected here. */
+  data_valid_time?: string | null
+  data_source?: string | null
+}
+
+export type VisibilityBandId = 'clear' | 'shallow' | 'moderate' | 'dense' | 'very_dense'
+
+export interface VisibilityBand {
+  id: VisibilityBandId
+  label: string
+  colour: string
+  /** Visibility from `min_m` (inclusive) to `max_m` (exclusive); null is unbounded. */
+  min_m: number | null
+  max_m: number | null
+}
+
+export interface VisibilityScale {
+  standard: string
+  low_visibility_m: number
+  bands: VisibilityBand[]
+  severity_anchors: { visibility_m: number; severity: number }[]
+  severity_units: string
+}
+
+/** What the driver meets along one route. */
+export interface FogSummary {
+  minimum_visibility_m: number | null
+  worst_band: VisibilityBandId | 'unknown'
+  low_visibility_s: number
+  dense_fog_s: number
+  unknown_s: number
+  peak_fog_risk_rate: number | null
+  first_low_visibility: { after_s: number; after_m: number; visibility_m: number; band: VisibilityBandId; at: string | null } | null
+  low_visibility_segments: number
+  unknown_segments: number
+}
+
+/** Each objective term in equivalent seconds of driving. */
+export interface CostBreakdown {
+  time_s: number | null
+  distance_s: number | null
+  fog_s: number | null
+  total_s: number | null
+  fog_weight: number | null
+}
+
+export interface ScenarioInfo {
+  id: string
+  title: string
+  question: string
+  expectation: string
+  simulated: true
+  snapshot: boolean
+  label: string
+  origin: { name: string; lat: number; lon: number }
+  destination: { name: string; lat: number; lon: number }
+  adjustable: string
+  patches: { lat: number; lon: number; radius_m: number; visibility_m: number; from: string; to: string; label: string }[]
+}
+
+export interface ScenarioSummary {
+  id: string
+  title: string
+  question: string
+  expectation: string
+  origin: string
+  destination: string
+  origin_point: LatLon
+  destination_point: LatLon
+  adjustable: string
+  default_visibility_m: number
+  /** Offers the comparison with fog frozen at departure. */
+  snapshot_comparison: boolean
+}
+
+export interface ScenarioCatalogue {
+  model: string
+  simulated: true
+  available: boolean
+  scenarios: ScenarioSummary[]
 }
 
 /** Why the recommended route comes first, in the server's words, and how far to trust it. */
@@ -135,6 +229,8 @@ export interface ApiRoute {
     exposure: number | null
     rankable: boolean
   }
+  cost_breakdown?: CostBreakdown | null
+  fog_summary?: FogSummary
   approximate: boolean
   valid: boolean
   geometry?: [number, number][]
@@ -152,6 +248,10 @@ export interface ApiRoute {
     exposure_change: number | null
     exposure_change_ratio: number | null
     shared_road_ratio: number
+    /** Extra cost against the recommended route, in equivalent seconds at the weights asked for. */
+    extra_cost_s?: number | null
+    /** The fog weight at which this route and the recommended one would cost the same. */
+    break_even_fog_weight?: number | null
   }
 }
 
@@ -192,6 +292,18 @@ export interface OptimizeResponse {
   }
   rejected: { role: string; reason: string }[]
   scales: { time_s: number; distance_m: number; exposure: number } | null
+  objective?: {
+    formula: string
+    fog_weight: number | null
+    time_weight: number
+    exposure_weight: number
+    fog_risk_on_time_scale: boolean
+    visibility_scale: VisibilityScale | null
+  }
+  /** Which route would win at other fog weights; exact for these routes. */
+  weight_sensitivity?: { fog_weight: number; winner: string; costs_s: Record<string, number> }[] | null
+  /** Only for the simulated `demo_scenario` model. */
+  scenario?: ScenarioInfo
   provenance: { exposure: { model: string; source: string; units: string; synthetic: boolean } }
   warnings: string[]
   disclaimer: string
@@ -211,7 +323,7 @@ export interface ForecastFieldResponse {
   fog_coverage: number
   /** Values run along rows, from the south-west corner. */
   grid: { south: number; west: number; step_deg: number; rows: number; columns: number }
-  classes: { level: 'none' | 'light' | 'moderate' | 'dense'; from_index: number }[]
+  visibility_scale?: VisibilityScale
   frames: {
     valid_time: string
     cloud_cover_percent: (number | null)[]

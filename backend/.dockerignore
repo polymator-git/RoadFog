@@ -16,6 +16,7 @@ data/
 *.sqlite-*
 *.pbf
 *.poly
+!pathfinding/india.poly
 *.csv
 
 # Not needed to serve the API

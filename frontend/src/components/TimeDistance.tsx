@@ -67,7 +67,7 @@ function DriveLine({ route, from, to }: { route: RouteView; from: number; to: nu
     return {
       whole: draw(sparse),
       runs: route.stretches
-        .filter((run) => run.level !== 'none')
+        .filter((run) => run.level !== 'clear')
         .map((run) => ({
           level: run.level,
           d: draw([{ s: run.startS, m: run.startM }, ...sparse.filter((p) => p.s > run.startS && p.s < run.endS), { s: run.endS, m: run.endM }]),

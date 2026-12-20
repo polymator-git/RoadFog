@@ -18,7 +18,10 @@ const byZoom = (...stops: number[]) => ['interpolate', ['exponential', 1.4], ['z
 const classIn = (...classes: string[]): ExpressionSpecification => ['in', ['get', 'class'], ['literal', classes]]
 
 export const ROUTE_HIT_LAYER = 'route-hit'
+export const SEGMENT_HIT_LAYER = 'segment-hit'
 export const ROUTES = 'routes'
+/** The shown route's segments, one feature each, for asking what the forecast is at a point. */
+export const SEGMENTS = 'segments'
 export const FOG = 'fog'
 /** Invisible symbols under our own pins and labels, so the map's place names move out of their way. */
 export const KEEP_CLEAR = 'keep-clear'
@@ -123,7 +126,8 @@ export function routeFeatures(routes: RouteView[], shown: RouteView | null): Fea
       const drawn = chosen ? shown : route
       const coordinates = drawn.line.map(([lat, lon]) => [lon, lat])
       const whole = { level: 'whole', from: 0, to: coordinates.length - 1 }
-      return [whole, ...drawn.runs.filter((run) => (chosen ? run.level !== 'none' : isFog(run.level)))]
+      // The chosen route is coloured all along, clear stretches green; the others only show their fog.
+      return [whole, ...drawn.runs.filter((run) => chosen || isFog(run.level))]
         .filter((run) => run.to > run.from)
         .map((run) => ({
           type: 'Feature' as const,
@@ -134,6 +138,26 @@ export function routeFeatures(routes: RouteView[], shown: RouteView | null): Fea
   }
 }
 
+/** One line per segment of the shown route; `i` indexes `shown.api.segments`. */
+export function segmentFeatures(shown: RouteView | null): FeatureCollection {
+  const segments = shown?.api.segments ?? []
+  const coordinates = (shown?.line ?? []).map(([lat, lon]) => [lon, lat])
+  return {
+    type: 'FeatureCollection',
+    features: segments
+      .map((segment, i) => ({ i, from: segment.geometry_start, to: segments[i + 1]?.geometry_start ?? coordinates.length - 1 }))
+      .filter(({ from, to }) => to > from)
+      .map(({ i, from, to }) => ({
+        type: 'Feature' as const,
+        properties: { i },
+        geometry: { type: 'LineString' as const, coordinates: coordinates.slice(from, to + 1) },
+      })),
+  }
+}
+
+const byLevel = (values: Record<'clear' | 'shallow' | 'moderate' | 'dense' | 'very_dense', number | string>, otherwise: number | string): ExpressionSpecification =>
+  ['match', ['get', 'level'], 'clear', values.clear, 'shallow', values.shallow, 'moderate', values.moderate, 'dense', values.dense, 'very_dense', values.very_dense, otherwise] as ExpressionSpecification
+
 export function buildMapStyle(design: Design, content: MapContent): StyleSpecification {
   const { fog, colors } = design
   const { layers } = content
@@ -143,11 +167,13 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
   const chosen: ExpressionSpecification = ['==', ['get', 'chosen'], true]
   const other: ExpressionSpecification = ['==', ['get', 'chosen'], false]
   const foggy: FilterSpecification = ['all', chosen, ['!', whole], ['!=', ['get', 'level'], 'unknown']]
+  const dense: FilterSpecification = ['in', ['get', 'level'], ['literal', ['dense', 'very_dense']]]
+  const bandColour = byLevel({ clear: fog.clear, shallow: fog.shallow, moderate: fog.moderate, dense: fog.dense, very_dense: fog.very_dense }, fog.unknown)
   // Denser fog is also wider, so the level never depends on colour alone.
   const levelWidth = (extra: number): ExpressionSpecification => [
     'interpolate', ['exponential', 1.3], ['zoom'],
-    6, ['+', extra, ['match', ['get', 'level'], 'light', 6, 'moderate', 7.5, 9]],
-    14, ['+', extra * 1.6, ['match', ['get', 'level'], 'light', 12, 'moderate', 14, 16]],
+    6, ['+', extra, byLevel({ clear: 5.5, shallow: 6, moderate: 7.5, dense: 9, very_dense: 10.5 }, 6)],
+    14, ['+', extra * 1.6, byLevel({ clear: 12, shallow: 12.5, moderate: 14, dense: 16, very_dense: 18 }, 12)],
   ]
   const base = baseLayers(design)
   const firstLabel = base.findIndex((layer) => layer.type === 'symbol')
@@ -155,10 +181,10 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
   const route: LayerSpecification[] = [
     ...weatherLayers(content.weather, layers, design),
     {
-      id: 'fog-on-roads', type: 'line', source: ROUTES, filter: ['all', ['!', whole], ['!=', ['get', 'level'], 'unknown']], layout: { ...round, ...fogOnRoads },
+      id: 'fog-on-roads', type: 'line', source: ROUTES, filter: ['all', ['!', whole], ['!=', ['get', 'level'], 'unknown'], ['!=', ['get', 'level'], 'clear']], layout: { ...round, ...fogOnRoads },
       paint: {
         'line-color': fog.haze, 'line-width': byZoom(6, 26, 14, 90), 'line-blur': byZoom(6, 16, 14, 50),
-        'line-opacity': ['match', ['get', 'level'], 'light', 0.3, 'moderate', 0.55, 0.8],
+        'line-opacity': byLevel({ clear: 0, shallow: 0.3, moderate: 0.5, dense: 0.7, very_dense: 0.85 }, 0),
       },
     },
     {
@@ -171,15 +197,32 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
       },
     },
     { id: ROUTE_HIT_LAYER, type: 'line', source: ROUTES, filter: whole, layout: round, paint: { 'line-color': colors.land, 'line-opacity': 0, 'line-width': 30 } },
+    // Dense and very dense fog glow, so the worst of the route is seen first, even zoomed out.
+    {
+      id: 'level-dense-glow', type: 'line', source: ROUTES, filter: layers.others ? dense : ['all', chosen, dense], layout: round,
+      paint: {
+        'line-color': byLevel({ clear: fog.dense, shallow: fog.dense, moderate: fog.dense, dense: fog.dense, very_dense: fog.very_dense }, fog.dense),
+        'line-width': byZoom(6, 22, 14, 44), 'line-blur': byZoom(6, 8, 14, 18), 'line-opacity': 0.45,
+      },
+    },
     { id: 'other-case', type: 'line', source: ROUTES, filter: ['all', other, whole], layout: { ...round, ...others }, paint: { 'line-color': colors.altCase, 'line-width': byZoom(6, 6, 14, 13) } },
     { id: 'other-fill', type: 'line', source: ROUTES, filter: ['all', other, whole], layout: { ...round, ...others }, paint: { 'line-color': colors.alt, 'line-width': byZoom(6, 4, 14, 10) } },
+    // Where the other routes meet fog, in the same colours, thinner than the chosen route.
+    {
+      id: 'other-level', type: 'line', source: ROUTES, filter: ['all', other, ['!', whole], ['!=', ['get', 'level'], 'unknown']], layout: { ...round, ...others },
+      paint: { 'line-color': bandColour, 'line-width': byZoom(6, 5, 14, 11) },
+    },
     { id: 'route-case', type: 'line', source: ROUTES, filter: ['all', chosen, whole], layout: round, paint: { 'line-color': colors.routeCase, 'line-width': byZoom(6, 8.5, 14, 17) } },
     { id: 'level-case', type: 'line', source: ROUTES, filter: foggy, layout: round, paint: { 'line-color': colors.routeCase, 'line-width': levelWidth(3) } },
     { id: 'route-fill', type: 'line', source: ROUTES, filter: ['all', chosen, whole], layout: round, paint: { 'line-color': colors.route, 'line-width': byZoom(6, 5.5, 14, 12) } },
     {
       id: 'level-fill', type: 'line', source: ROUTES, filter: foggy, layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': ['match', ['get', 'level'], 'light', fog.light, 'moderate', fog.moderate, fog.dense], 'line-width': levelWidth(0) },
+      paint: {
+        'line-color': bandColour,
+        'line-width': levelWidth(0),
+      },
     },
+    { id: SEGMENT_HIT_LAYER, type: 'line', source: SEGMENTS, layout: round, paint: { 'line-color': colors.land, 'line-opacity': 0, 'line-width': 24 } },
     // Covers the route's own colour, so a stretch without a forecast cannot pass for a clear one.
     {
       id: 'level-unknown-gap', type: 'line', source: ROUTES, filter: ['all', chosen, ['==', ['get', 'level'], 'unknown']],
@@ -196,6 +239,7 @@ export function buildMapStyle(design: Design, content: MapContent): StyleSpecifi
     sources: {
       base: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
       [ROUTES]: { type: 'geojson', data: routeFeatures(content.routes, content.shown) },
+      [SEGMENTS]: { type: 'geojson', data: segmentFeatures(content.shown) },
       [FOG]: { type: 'geojson', data: fogFeatures(content.field) },
       ...weatherSources(content.weather),
       [KEEP_CLEAR]: { type: 'geojson', data: content.clear },

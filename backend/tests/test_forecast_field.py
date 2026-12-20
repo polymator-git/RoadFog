@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from pathfinding import environment, forecast_field
 from pathfinding.environment import OpenMeteoPredictionProvider, visibility_fog_seconds
-from pathfinding.forecast_field import CLASSES, MAX_CELLS, FieldSource, choose_grid
+from pathfinding.forecast_field import MAX_CELLS, FieldSource, choose_grid
+from pathfinding.visibility import BANDS
 from test_fog_integration import NOW, Forecast, record
 
 AREA = {"south": 28.3, "west": 76.6, "north": 30.9, "east": 77.4}
@@ -116,6 +117,6 @@ def test_bad_requests_and_no_source(client):
     assert ask(client).status_code == 503
 
 
-def test_levels_match_the_route_planners():
-    assert [level for level, _ in CLASSES] == ["none", "light", "moderate", "dense"]
-    assert [round(least / 100, 4) for _, least in CLASSES] == [0, 0.05, 0.3333, 0.6667]
+def test_cells_use_the_route_planners_visibility_scale():
+    from pathfinding.forecast_field import visibility_scale
+    assert [b["id"] for b in visibility_scale()["bands"]] == [b.id for b in BANDS]

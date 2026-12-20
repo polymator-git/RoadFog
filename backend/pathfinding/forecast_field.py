@@ -24,14 +24,14 @@ from pydantic import AwareDatetime
 
 from .forecast import FogPrediction, PredictionQuery
 from .schemas import Coordinate
+from .visibility import describe as visibility_scale
 
 STEPS = (0.25, 0.5, 1.0, 2.0)  # degrees
 MAX_CELLS = 400
 MAX_HOURS = 48
 TIMEOUT_S = 12.0
-# Fog classes by index (0 to 100): the least index of each. The same limits the
-# route planner draws stretches of road with. Display choices, not accident risks.
-CLASSES = (("none", 0.0), ("light", 5.0), ("moderate", 100 / 3), ("dense", 200 / 3))
+# Cells are classed by predicted visibility on the routing scale
+# (``pathfinding.visibility``); ``fog_index`` is 100 x the fog-risk rate there.
 
 router = APIRouter(prefix="/api/v1", tags=["forecast"])
 
@@ -112,7 +112,7 @@ def field(source: FieldSource, bounds: tuple[float, float, float, float], start:
         # Row 0 is the southernmost, column 0 the westernmost; values run along rows.
         "grid": {"south": round(i0 * step, 6), "west": round(j0 * step, 6), "step_deg": step,
                  "rows": rows, "columns": columns},
-        "classes": [{"level": level, "from_index": round(least, 1)} for level, least in CLASSES],
+        "visibility_scale": visibility_scale(),
         "frames": frames,
     }
 

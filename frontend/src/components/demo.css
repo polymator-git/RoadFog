@@ -1,0 +1,95 @@
+.demo-badge,
+.demo-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fog-moderate) 22%, var(--surface));
+  color: var(--ink);
+  font-size: var(--text-s);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.demo-banner {
+  margin: 0 0 8px;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.demo-list .demo-letter {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface2);
+  font-size: var(--text-s);
+}
+.demo-list small {
+  display: block;
+  color: var(--ink2);
+}
+.demo-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0;
+}
+.demo-controls fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.demo-controls legend {
+  margin-bottom: 5px;
+  font-size: var(--text-s);
+  color: var(--ink2);
+}
+.demo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.demo-chips button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-s);
+  cursor: pointer;
+}
+.demo-chips button small {
+  color: var(--ink2);
+}
+.demo-chips button i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--level);
+}
+.demo-chips button[aria-pressed='true'] {
+  border: 2px solid var(--accent);
+  background: var(--tint);
+  font-weight: 650;
+}
+.demo-toggle {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: var(--text-s);
+}
+.demo-toggle small {
+  display: block;
+  color: var(--ink2);
+}
+.demo-note {
+  padding: 8px 10px;
+  border-left: 3px solid var(--fog-dense);
+  background: var(--surface2);
+  font-size: var(--text-s);
+}

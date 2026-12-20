@@ -46,6 +46,8 @@ from services.weather_api import MAX_STALE_S, Problem, fetch_forecast_for_coordi
 from .forecast import FogPrediction, PredictionQuery
 from .prediction import PredictionExposureEvaluator
 from .speed import VisibilitySpeedModel
+from .visibility import fog_probability_severity
+from .visibility import severity as fog_severity
 from .travel_time import VisibilityTravelTime
 
 log = logging.getLogger(__name__)
@@ -386,19 +388,39 @@ def combined_fog_seconds(prediction: FogPrediction, seconds: float) -> float | N
     return prediction.risk_score / 100.0 * seconds
 
 
+def severity_risk_seconds(prediction: FogPrediction, seconds: float) -> float | None:
+    """Fog-risk seconds (``pathfinding.visibility``): severity of the predicted
+    visibility times seconds driven. Zero at 1 km and beyond. A station-model
+    answer (P(visibility < 1 km), no figure) counts as that chance of shallow fog."""
+    if prediction.status != "ok":
+        return None
+    rate = fog_severity(prediction.visibility_m)
+    if rate is None and prediction.coverage == "model_prediction" and prediction.risk_score is not None:
+        rate = fog_probability_severity(prediction.risk_score / 100.0)
+    return None if rate is None else rate * seconds
+
+
+SEVERITY_UNITS = "fog-risk seconds (visibility severity)"
+
 EXPOSURE_FORMULAS = {
+    "severity": (severity_risk_seconds, SEVERITY_UNITS),
     "visibility": (visibility_fog_seconds, "heuristic fog-seconds (visibility index)"),
     "combined": (combined_fog_seconds, "heuristic fog-seconds (combined weather index)"),
 }
+# Formulas whose units are seconds of driving: the objective prices them on
+# the same scale as travel time (see ``costs``).
+TIME_UNIT_FORMULAS = frozenset({"severity"})
+DEFAULT_FORMULA = "severity"
 
 
-def forecast_exposure(provider: OpenMeteoPredictionProvider, formula: str = "visibility") -> PredictionExposureEvaluator:
+def forecast_exposure(provider: OpenMeteoPredictionProvider, formula: str = DEFAULT_FORMULA) -> PredictionExposureEvaluator:
     """A request's view of ``provider``, on the provider's own grid."""
     exposure_of, units = EXPOSURE_FORMULAS[formula]
     evaluator = PredictionExposureEvaluator(provider, exposure_of=exposure_of, units=units, linear=True,
                                             spacing_m=1_000.0, cell_deg=provider.cell_deg, slot_s=SLOT_S,
                                             block_cells=1, block_slots=1, max_cells=MAX_FORECAST_CELLS)
     evaluator.suggested_resolution_s = SLOT_S / 6  # arrivals minutes apart meet the same hourly forecast
+    evaluator.time_units = formula in TIME_UNIT_FORMULAS
     return evaluator
 
 
@@ -444,7 +466,7 @@ def register_open_meteo() -> OpenMeteoPredictionProvider:
     from .storage import load_env_file
 
     load_env_file()
-    formula = os.environ.get("FOGROUTE_FOG_INDEX", "").strip() or "visibility"
+    formula = os.environ.get("FOGROUTE_FOG_INDEX", "").strip() or DEFAULT_FORMULA
     if formula not in EXPOSURE_FORMULAS:
         raise ValueError(f"FOGROUTE_FOG_INDEX must be one of {sorted(EXPOSURE_FORMULAS)}")
     satellite = satellite_from_env()
@@ -504,13 +526,17 @@ def register_station_model(open_meteo_provider: OpenMeteoPredictionProvider):
     composite = FallbackPredictionProvider(station_provider, open_meteo_provider)
     composite.cell_deg = open_meteo_provider.cell_deg  # reuses Open-Meteo's lattice for sampling granularity
 
-    exposure_of, units = EXPOSURE_FORMULAS["combined"]
+    formula = os.environ.get("FOGROUTE_STATION_FOG_INDEX", "").strip() or DEFAULT_FORMULA
+    if formula not in EXPOSURE_FORMULAS:
+        raise ValueError(f"FOGROUTE_STATION_FOG_INDEX must be one of {sorted(EXPOSURE_FORMULAS)}")
+    exposure_of, units = EXPOSURE_FORMULAS[formula]
 
     def factory(spec, start):
         evaluator = PredictionExposureEvaluator(
             composite, exposure_of=exposure_of, units=units, linear=True, spacing_m=1_000.0,
             cell_deg=composite.cell_deg, slot_s=SLOT_S, block_cells=1, block_slots=1, max_cells=MAX_FORECAST_CELLS)
         evaluator.suggested_resolution_s = SLOT_S / 6
+        evaluator.time_units = formula in TIME_UNIT_FORMULAS
         return evaluator
 
     register_exposure_model(STATION_MODEL_NAME, factory, synthetic=False)

@@ -1,6 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { ApiError } from '../api/errors'
-import type { OptimizeRequest, OptimizeResponse, VehicleMode, VehicleSpec } from '../api/types'
+import type { OptimizeRequest, OptimizeResponse, ScenarioCatalogue, ScenarioSummary, VehicleMode, VehicleSpec } from '../api/types'
 import type { FogField } from '../lib/fogField'
 import type { ClockState, ForecastClock } from '../lib/forecastClock'
 import type { JourneyView, RouteView } from '../lib/journey'
@@ -25,7 +25,20 @@ export interface TripForm {
   vehicle: VehicleMode
   /** Only sent for buses and trucks; empty means no limit to check. */
   size: Omit<VehicleSpec, 'mode'>
+  /** A simulated fog scenario in place of the forecast; null for a real trip. */
+  demo: DemoSettings | null
 }
+
+export interface DemoSettings {
+  scenario: string
+  title: string
+  /** Replaces the visibility of every fog patch; null keeps the scenario's own. */
+  visibilityM: number | null
+  /** Fog frozen as it is at departure, as a router reading current conditions only would see it. */
+  snapshot: boolean
+}
+
+export const DEMO_MODEL = 'demo_scenario'
 
 /** Everything but the places and times, which depend on now. */
 export const NEW_TRIP: TripForm = {
@@ -40,6 +53,7 @@ export const NEW_TRIP: TripForm = {
   waiting: 1,
   vehicle: 'motorcar',
   size: {},
+  demo: null,
 }
 
 export const PRIORITIES = [
@@ -123,6 +137,9 @@ export function buildRequest(form: TripForm, departAt?: string): OptimizeRequest
       wait_weight: WAITING[form.waiting].weight,
     },
     vehicle: { mode: form.vehicle, ...(hasSize(form.vehicle) ? form.size : {}) },
+    ...(form.demo
+      ? { exposure: { model: DEMO_MODEL, scenario: form.demo.scenario, scenario_visibility_m: form.demo.visibilityM, scenario_snapshot: form.demo.snapshot } }
+      : {}),
     options: {
       alternatives: MAX_ROUTES - 1,
       max_routes: MAX_ROUTES,
@@ -196,6 +213,10 @@ export interface Journey extends JourneyState {
   setSnap: (snap: Snap) => void
   setTryDeparture: (iso: string | null) => void
   setLayers: (patch: Partial<MapLayers>) => void
+  /** The server's simulated fog scenarios; null when the client cannot ask. */
+  scenarios: ((signal: AbortSignal) => Promise<ScenarioCatalogue>) | null
+  /** Plans a scenario's trip through its simulated fog. */
+  startDemo: (scenario: ScenarioSummary, settings?: Partial<Pick<DemoSettings, 'visibilityM' | 'snapshot'>>) => void
 }
 
 export const JourneyContext = createContext<Journey | null>(null)

@@ -1,7 +1,8 @@
 import type { Map as MapLibre } from 'maplibre-gl'
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
-import { LEVEL_LABEL, type JourneyView, type RouteView } from '../lib/journey'
+import { LEVEL_LABEL, type FogLevel, type JourneyView, type RouteView } from '../lib/journey'
+import { BANDS } from '../lib/visibility'
 import { clockOf, regionIso } from '../lib/time'
 import { useMedia, WIDE } from '../lib/useMedia'
 import { frameAt } from '../lib/weatherField'
@@ -143,27 +144,29 @@ export function MapControls({ map, onFit, moved, room }: ControlsProps) {
 export function MapKey({ view, route, compact }: { view: JourneyView; route: RouteView; compact: boolean }) {
   const { field, layers, weather } = useJourney()
   const { time } = useForecastTime()
-  const levels = (['none', 'light', 'moderate', 'dense', 'unknown'] as const).filter((level) => route.runs.some((run) => run.level === level))
+  const onRoute = new Set(route.runs.map((run) => run.level))
+  const levels = BANDS.map((b) => b.id as FogLevel).concat(onRoute.has('unknown') ? ['unknown'] : [])
   const stale = view.forecast?.stale ?? false
   const fog = field && layers.fog
   const area = weather.field
   const fogArea = layers.fog && area?.has.fog === true
   const clouds = layers.clouds && area?.has.clouds === true
   const hour = area && frameAt(area, time ?? Date.parse(route.api.departure))
-  if (!fog && !fogArea && !clouds && !stale && !view.synthetic && levels.every((level) => level === 'none')) return null
+  if (route.runs.length === 0 && !fog && !fogArea && !clouds && !stale && !view.synthetic) return null
   return (
     <div className="map-key" data-compact={compact}>
       <p>
         {fog && <i className="map-key-haze" />}
-        <b>{view.synthetic ? 'Synthetic fog' : stale ? 'Old fog forecast' : 'Predicted fog'}</b>
+        <b>{view.synthetic ? 'Simulated fog, not a forecast' : stale ? 'Old fog forecast' : 'Predicted visibility'}</b>
         {fog && <span>at {clockOf(time === null ? route.api.departure : regionIso(time))}</span>}
       </p>
       {levels.length > 0 && (
-        <ul aria-label="On your route, when you get there">
+        <ul aria-label="Visibility on your route when you get there; bands on this route are in bold">
           {levels.map((level) => (
-            <li key={level}>
+            <li key={level} data-on-route={onRoute.has(level)}>
               <i data-level={level} />
-              {LEVEL_LABEL[level]}
+              <b>{LEVEL_LABEL[level]}</b>
+              <small>{BANDS.find((b) => b.id === level)?.range ?? 'not known'}</small>
             </li>
           ))}
         </ul>

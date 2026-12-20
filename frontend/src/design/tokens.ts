@@ -31,12 +31,18 @@ export interface Colors {
   altCase: string
 }
 
-/** Exposure on the road, stepping in lightness; `haze` is the fog area itself. No step is green: no fog is not "safe". */
+/**
+ * Predicted visibility on the road, by band of the visibility scale (lib/visibility.ts),
+ * like a traffic map: green where visibility is 1 km or more, then yellow,
+ * orange, red and dark red. The fog bands also step in lightness, and in width
+ * on the map, so they never depend on hue alone. `haze` is the fog area itself.
+ */
 export interface FogRamp {
-  none: string
-  light: string
+  clear: string
+  shallow: string
   moderate: string
   dense: string
+  very_dense: string
   unknown: string
   haze: string
   /** The cloud layer: cooler and bluer than the haze, so the two stay apart where they overlap. */
@@ -49,7 +55,7 @@ export interface Design {
   fog: FogRamp
 }
 
-/** Slate and navy map, vivid blue route, amber fog. */
+/** Slate and navy map, vivid blue route, traffic-light visibility. */
 export const DESIGNS: Record<Theme, Design> = {
   light: {
     theme: 'light',
@@ -59,7 +65,10 @@ export const DESIGNS: Record<Theme, Design> = {
       land: '#f2f4f6', urban: '#e8ebef', green: '#dfeae2', water: '#c3d9ea', road: '#ffffff', roadMajor: '#cdd5df', mapLine: '#b3bdca', mapLabel: '#46546a',
       route: '#1c6cf5', routeCase: '#0a3a94', alt: '#a3b7d4', altCase: '#7089ac',
     },
-    fog: { none: '#d5dce5', light: '#f5b32f', moderate: '#ea6f12', dense: '#a82a08', unknown: '#8894a5', haze: '#56677f', cloud: '#7fb0dd' },
+    fog: {
+      clear: '#2e9e48', shallow: '#f2c230', moderate: '#f08a24', dense: '#d7301f', very_dense: '#7f0000',
+      unknown: '#8894a5', haze: '#56677f', cloud: '#7fb0dd',
+    },
   },
   dark: {
     theme: 'dark',
@@ -69,7 +78,10 @@ export const DESIGNS: Record<Theme, Design> = {
       land: '#1a2433', urban: '#202c3d', green: '#1c2e34', water: '#0e1927', road: '#2b394c', roadMajor: '#43546b', mapLine: '#4c5d76', mapLabel: '#aebdd1',
       route: '#4f94ff', routeCase: '#071225', alt: '#7a90b5', altCase: '#0c1522',
     },
-    fog: { none: '#3c4b60', light: '#ffd57c', moderate: '#ff9d42', dense: '#ff5f3a', unknown: '#8190a5', haze: '#dbe7f5', cloud: '#6f93c9' },
+    fog: {
+      clear: '#3fb95c', shallow: '#f5cb3d', moderate: '#ff9a3c', dense: '#f2452e', very_dense: '#c2102b',
+      unknown: '#8190a5', haze: '#dbe7f5', cloud: '#6f93c9',
+    },
   },
 }
 

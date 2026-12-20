@@ -1,5 +1,5 @@
 import type { ForecastFieldResponse, LatLon } from '../api/types'
-import type { FogLevel } from './journey'
+import { bandOf, type FogLevel } from './visibility'
 
 // The area forecast behind the map's Clouds and Fog layers: one grid per
 // forecast hour. A square without a forecast is never painted, so it cannot
@@ -23,7 +23,8 @@ export interface WeatherField {
 const HALF_HOUR = 30 * 60_000
 
 export function readWeather(source: ForecastFieldResponse): WeatherField {
-  const frames = source.frames.map((f) => ({ time: Date.parse(f.valid_time), values: { clouds: f.cloud_cover_percent, fog: f.fog_index } }))
+  // Fog is drawn from forecast visibility, on the same scale the routes are coloured by.
+  const frames = source.frames.map((f) => ({ time: Date.parse(f.valid_time), values: { clouds: f.cloud_cover_percent, fog: f.visibility_m } }))
   const any = (kind: WeatherKind) => frames.some((f) => f.values[kind].some((x) => x !== null))
   return { source, frames, has: { clouds: any('clouds'), fog: any('fog') } }
 }
@@ -32,9 +33,9 @@ export function readWeather(source: ForecastFieldResponse): WeatherField {
 export const frameAt = (field: WeatherField, time: number): WeatherFrame | null =>
   field.frames.find((f) => time >= f.time - HALF_HOUR && time < f.time + HALF_HOUR) ?? null
 
-export function fogClass(source: ForecastFieldResponse, index: number | null): FogLevel {
-  if (index === null) return 'unknown'
-  return source.classes.filter((c) => index >= c.from_index).at(-1)?.level ?? 'none'
+/** The visibility band of a forecast visibility, in metres. */
+export function fogClass(visibilityM: number | null): FogLevel {
+  return bandOf(visibilityM)
 }
 
 /** South, west, north, east around some lines, with a margin, on quarter degrees so that similar trips ask alike. */
@@ -98,11 +99,11 @@ export function resample({ grid }: ForecastFieldResponse, values: (number | null
   return out
 }
 
-const FOG_OPACITY: Record<FogLevel, number> = { none: 0, light: 0.3, moderate: 0.58, dense: 0.85, unknown: 0 }
+const FOG_OPACITY: Record<FogLevel, number> = { clear: 0, shallow: 0.3, moderate: 0.55, dense: 0.75, very_dense: 0.9, unknown: 0 }
 
 /** How strongly a value is painted, 0 to 1. Fog goes by class, clouds by how much of the sky they cover. */
-export const opacityOf = (source: ForecastFieldResponse, kind: WeatherKind, value: number): number =>
-  Number.isNaN(value) ? 0 : kind === 'fog' ? FOG_OPACITY[fogClass(source, value)] : value < 10 ? 0 : (value / 100) * 0.72
+export const opacityOf = (kind: WeatherKind, value: number): number =>
+  Number.isNaN(value) ? 0 : kind === 'fog' ? FOG_OPACITY[fogClass(value)] : value < 10 ? 0 : (value / 100) * 0.72
 
 const PIXELS_PER_SQUARE = 12
 const pictures = new WeakMap<WeatherFrame, Map<string, string>>()
@@ -122,7 +123,7 @@ export function picture(field: WeatherField, frame: WeatherFrame, kind: WeatherK
   const image = context.createImageData(canvas.width, canvas.height)
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16))
   resample(field.source, frame.values[kind], canvas.width, canvas.height).forEach((value, i) =>
-    image.data.set([r, g, b, 255 * opacityOf(field.source, kind, value)], i * 4),
+    image.data.set([r, g, b, 255 * opacityOf(kind, value)], i * 4),
   )
   context.putImageData(image, 0, 0)
   const url = canvas.toDataURL()

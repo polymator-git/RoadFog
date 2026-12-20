@@ -4,6 +4,9 @@ import { PLACES } from '../lib/places'
 import { recentTrips, type RecentTrip } from '../lib/recent'
 import { clockOf, clockSince, distance, duration } from '../lib/time'
 import { useJourney } from '../state/journeyContext'
+import { CostCompare } from './CostCompare'
+import { DemoPanel, DemoScenarios } from './Demo'
+import { FogProfile } from './FogProfile'
 import { FogStrip } from './FogStrip'
 import { Icon } from './Icon'
 import { Preferences, WhenFields } from './PlanForm'
@@ -41,7 +44,7 @@ function QuickTrips() {
             <button
               type="button"
               onClick={() => {
-                update(trip)
+                update({ ...trip, demo: null })
                 go('plan')
               }}
             >
@@ -63,6 +66,7 @@ export function Home() {
     <div className="home">
       <Brand />
       <QuickTrips />
+      <DemoScenarios />
     </div>
   )
 }
@@ -80,7 +84,7 @@ export function Summary() {
   const { view, selected } = useJourney()
   if (!view || !selected) return null
   const caution = view.synthetic
-    ? 'Synthetic fog, not a forecast'
+    ? 'Simulated fog, not a forecast'
     : selected.forecast === 'none'
       ? 'No fog forecast for this trip'
       : view.forecast?.stale
@@ -111,17 +115,20 @@ export function Details() {
   if (!view || !shown) return null
   return (
     <>
+      <DemoPanel />
       <section className="block">
         {view.routes.length > 1 ? <h2>Compare routes</h2> : <h2>One route fits</h2>}
         <RouteList />
         <MoreRoutes />
       </section>
       <WhyThisRoute />
+      <CostCompare />
       <div id="departure" className="block">
         <DepartureSection />
       </div>
       <section id="fog-ahead" className="block">
         <h2>Fog along the way</h2>
+        <FogProfile route={shown.api} />
         <FogStrip route={shown} />
         <FogSections />
       </section>
