@@ -81,7 +81,13 @@ export function exposureChange(value: number | null, base: number | null, view: 
     const cut = Math.round((1 - value / base) * 100)
     return { lower: true, text: cut >= 99 ? 'almost all of it avoided' : `${cut}% lower` }
   }
-  if (isLittle(base, view)) return { lower: false, text: `${score(value)} against ${score(base)}` }
+  if (isLittle(base, view)) {
+    // Fog-risk time reads as minutes; other models only have a score.
+    const text = view.timeUnits
+      ? `${duration(value)} of fog risk against ${base < 30 ? 'none' : duration(base)}`
+      : `${score(value)} against ${score(base)}`
+    return { lower: false, text }
+  }
   const times = value / base
   return { lower: false, text: times >= 2 ? `about ${Math.round(times)} times higher` : `${Math.round((times - 1) * 100)}% higher` }
 }
@@ -170,7 +176,9 @@ export function verdict(route: RouteView, view: JourneyView): string {
   const change = exposureChange(value, best.api.exposure.value, view)
   if (!change) return `${saved} quicker than the recommended route, with much the same predicted fog.`
   return change.text.includes('against')
-    ? `${saved} quicker than the recommended route. Exposure score ${change.text}.`
+    ? view.timeUnits
+      ? `${saved} quicker than the recommended route, but with ${change.text}.`
+      : `${saved} quicker than the recommended route. Exposure score ${change.text}.`
     : `${saved} quicker than the recommended route, but predicted fog exposure is ${change.text}.`
 }
 

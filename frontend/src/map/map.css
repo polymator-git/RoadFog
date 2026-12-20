@@ -468,3 +468,7 @@
 .segment-popup dd {
   margin: 0;
 }
+/* Above the route time labels, which are markers too. */
+.maplibregl-popup.segment-popup {
+  z-index: 5;
+}

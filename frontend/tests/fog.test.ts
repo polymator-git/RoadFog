@@ -150,3 +150,13 @@ describe('demo requests', () => {
     expect(buildRequest({ ...SAMPLE_TRIP, demo: null }).exposure).toBeUndefined()
   })
 })
+
+describe('fog risk in words', () => {
+  it('reads as minutes when it shares the travel-time scale', async () => {
+    const { exposureChange } = await import('../src/lib/describe')
+    const view = { timeUnits: true, absoluteLevels: true, outdated: false, scales: null } as unknown as Parameters<typeof exposureChange>[2]
+    expect(exposureChange(1813, 0, view)?.text).toBe('30 min of fog risk against none')
+    const scored = { ...view, timeUnits: false } as typeof view
+    expect(exposureChange(1813, 0, scored)?.text).toBe('1813 against 0')
+  })
+})
