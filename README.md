@@ -169,18 +169,20 @@ sequenceDiagram
     B->>P: POST /api/v1/routing/prewarm (once both ends are picked)
     P->>A: + origin header
     A->>E: forward
-    E->>S: read the corridor's road blocks
-    E->>F: download the corridor's forecast cells
+    E->>S: load the corridor's roads into the graph cache
     B->>P: POST /api/v1/optimize-route
     P->>A: + origin header
     A->>E: forward
     E->>E: check coverage (in India? in the store?)
-    E->>S: corridor graph (cached per process)
-    E->>F: forecast for each 0.1° cell and hour (cached, shared)
-    E->>E: time-dependent A* for the fastest route,<br/>the cost-optimal route and alternatives
-    E->>E: departure times in the window
+    E->>S: corridor graph (from the cache if prewarmed)
+    E->>F: forecast for the whole corridor before any search<br/>(stored and shared, only missing cells are downloaded)
+    E->>E: time-dependent A*: fastest route
+    E->>E: compare departure times in the window
+    E->>E: cost-optimal route and alternatives<br/>at the chosen departure
     E->>E: cost breakdown, fog summary,<br/>per-segment visibility bands
-    E-->>B: routes + explanation + provenance (JSON)
+    E-->>A: routes + explanation + provenance (JSON)
+    A-->>P: response
+    P-->>B: response
     B->>B: draw routes coloured by visibility,<br/>score table, profile chart
 ```
 
@@ -197,12 +199,11 @@ flowchart TB
     cov --> corr["Corridor<br/>15% of crow distance;<br/>road class by trip length"]
     corr --> roads["RegionalGraphProvider<br/>SQLite block store → graph"]
     corr --> fc["Exposure model<br/>station_model → Open-Meteo fallback<br/>or demo_scenario (synthetic)"]
-    roads --> astar["Time-dependent A*<br/>labels carry exact arrival times"]
+    roads --> astar["Time-dependent A*: fastest route<br/>labels carry exact arrival times"]
     fc --> astar
-    astar --> alt["Alternatives on different roads"]
-    astar --> dep["Departure-time comparison"]
+    astar --> dep["Departure-time comparison<br/>over the window"]
+    dep --> alt["Cost-optimal route and alternatives<br/>on different roads, at the chosen departure"]
     alt --> out["Cost breakdown · break-even λ ·<br/>sensitivity · fog summary · segments"]
-    dep --> out
 ```
 
 ## 4. Fog prediction and route optimisation
@@ -485,7 +486,7 @@ More detail:
 | Method and path | Purpose |
 | --- | --- |
 | `POST /api/v1/optimize-route` | Routes, alternatives, departure comparison and cost breakdown |
-| `POST /api/v1/routing/prewarm` | Load a corridor's roads and forecast ahead of time |
+| `POST /api/v1/routing/prewarm` | Load a corridor's roads ahead of time, and its forecast too if a `departure_time` is sent (the web app sends only the two ends) |
 | `GET /api/v1/routing/status` | Stores, models, plan slots, weather-call budget |
 | `GET /api/v1/forecast/field` | Gridded visibility forecast for the map's fog layer |
 | `GET /api/v1/demo/scenarios` | The simulated-fog demo scenarios |
