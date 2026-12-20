@@ -117,7 +117,7 @@ XGBoost model (see below) and not a calibrated fog probability.
 | Network | Downloaded before the search, never during it: up to 100 places per HTTP request, only places not already stored, shared by all requests and processes, and reused until the weather model has run again. See "Weather forecasts" in `docs/routing-deployment.md` |
 | Outage | Exposure unknown and no recommendation. A forecast of an earlier run stays in use for up to 12 hours and is reported as stale; it is shown, but no route or departure time is recommended by it; failed downloads are retried after a minute. The same holds when the call budget is used up |
 | Exposure | `visibility` (default): visibility index / 100 × seconds; 0 at 10 km or more, 1 at 200 m or less. `combined` (`FOGROUTE_FOG_INDEX`): 45% favourability + 55% visibility; about 0.1 even in clear, calm air |
-| Speeds | Free flow × 0.30 below 200 m, 0.40 below 500 m, 0.55 below 1 km, 0.70 below 2 km, 0.85 below 5 km. Uncalibrated. `FOGROUTE_VISIBILITY_SPEEDS=0` turns this off |
+| Speeds | Free flow, capped at the speed that can stop within the forecast visibility (2.5 s reaction, friction 0.35; 43 km/h at 50 m, 68 km/h at 100 m). A design assumption, not measured driving. The station model's probability answers carry no visibility and slow nothing. `FOGROUTE_VISIBILITY_SPEEDS=table` restores the older uncalibrated factors, `off` free flow; see "Speeds" in `docs/fog-routing.md` |
 | Satellite | **Deferred, off by default** — see "Satellite (INSAT/MOSDAC)" below |
 
 Light haze nearly everywhere makes many routes almost equal. With a loaded

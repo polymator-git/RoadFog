@@ -172,14 +172,52 @@ probabilities. Missing data is never mapped to CLEAR.
 
 ## Navigation sessions
 
-`POST /api/v1/navigation/start` accepts the same user-defined route request as
-`/api/v1/optimize-route` and a `simulated` flag. Location updates are sent to
-`POST /api/v1/navigation/{session_id}/location`. The server replans from the
-latest position when five minutes have passed since the last plan, when the
-position is more than 250 m from the planned road, or with
-`force_reroute=true`. Driving along the plan does not trigger a replan. A replan
-that fails keeps the last good plan, and positions older than the last one are
-ignored. `GET` returns the current plan and `DELETE` ends the session. Sessions
-expire after two hours without contact, and at most 200 exist per process. They
-are held in memory: several workers would need sticky sessions or shared
-storage. The current frontend does not use these endpoints.
+`POST /api/v1/navigation/start` takes the trip's route request (`route`, as for
+`/api/v1/optimize-route`), `simulated` (true for positions that do not come
+from a receiver; every answer repeats it), `follow` (optional `[[lat, lon], ...]`
+of the route the user already chose, 2 to 50,000 points: the session follows
+it without planning; points off the globe are refused with 422 `invalid_follow`)
+and `refresh_forecast` (replan every five minutes for a newer forecast; the web
+app sends `false`, since each replan is a full search).
+
+Positions go to `POST /api/v1/navigation/{session_id}/location` with
+`timestamp` and, from a receiver, `accuracy_m` (the Geolocation API's 68 %
+radius), `heading_deg` and `speed_mps`. GPS wanders, so leaving the road needs
+confirmation before a replan:
+
+- a fix counts as off the road beyond `max(50 m, 2.5 × accuracy_m)` from the
+  followed line (250 m when no accuracy is given);
+- three such fixes in a row, spanning at least 10 s, confirm it; one fix back
+  on the road clears the count;
+- fixes less accurate than 100 m decide nothing (`reason: poor_accuracy`);
+- after a replan attempt, successful or not (a timeout or refusal included),
+  the next one waits 15 s.
+
+A confirmed departure, `force_reroute=true` or a due forecast refresh replans
+from the reported position; the new plan's recommended route is followed from
+then on. The answer carries `rerouted`, `reason` (`on_route`,
+`off_route_unconfirmed`, `off_route_retry_pending`, `poor_accuracy`,
+`off_route`, `forced`, `forecast_refresh`, `replan_failed: …`,
+`replan_in_progress`, `out_of_order_position`, and
+`refresh_interval_not_reached` when there is no route line to check against),
+`off_route_fixes`, `distance_from_route_m`,
+`off_route_threshold_m`, and `remaining_route`: for a session started with
+`follow`, the new plan only in the answer that reroutes and `null` otherwise
+(the client keeps its own copy); without `follow`, the current plan in every
+answer. A replan that is refused or times out returns that error (for example
+422 or 504) and keeps the last route; so does a plan that finds no route
+(`replan_failed: …`). Positions older than the last one are ignored. `GET` returns the session and `DELETE` ends it. Sessions expire
+after two hours without contact, and at most 200 exist per process. They are
+held in memory: several workers would need sticky sessions or shared storage,
+and a restarted task loses them (the web app then opens a new one on the route
+it is following).
+
+The web app (`frontend/src/lib/navController.ts`) works out progress (distance
+and time left, current and next road names, forecast band where the vehicle
+is) on the device from the route it already has, and sends a position only
+every 10 s and 100 m on the road (at least every 30 s), every 3 s while the
+position looks off the line, and never one less accurate than 100 m. Real
+positions come from `navigator.geolocation.watchPosition` (high accuracy,
+positions up to 2 s old, 20 s timeout); the separate simulated mode drives the
+route at the plan's speeds times 1–60 and is labelled SIMULATED on the map and
+in the panel. There are no voice prompts or turn-by-turn instructions.

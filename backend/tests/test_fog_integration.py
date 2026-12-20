@@ -32,6 +32,7 @@ from pathfinding.search.context import SearchContext
 from pathfinding.search.forecast_bound import ForecastBound
 from pathfinding.search.reference import exhaustive_time_dependent
 from pathfinding.search.time_dependent import search_route
+from pathfinding.speed import SightDistanceSpeedModel, VisibilitySpeedModel
 from pathfinding.travel_time import VisibilityTravelTime, check_fifo
 from services import graph_fog_scoring, route_fog, weather_api
 from test_api import body, engine
@@ -111,11 +112,13 @@ def random_field(seed, graph=None, unknown=0.0):
 
 # --- travel time ---
 
+@pytest.mark.parametrize("model", [SightDistanceSpeedModel(), SightDistanceSpeedModel(reaction_s=6.0),
+                                   VisibilitySpeedModel()], ids=["sight", "sight_slow", "table"])
 @pytest.mark.parametrize("seed", range(6))
-def test_visibility_travel_time_is_exact_and_fifo(seed):
+def test_visibility_travel_time_is_exact_and_fifo(seed, model):
     """Against small-step simulation of the same speed field, and never overtaking."""
     graph = random_graph(seed, size=4)
-    travel = VisibilityTravelTime(FREE, random_field(seed, graph), spacing_m=100)
+    travel = VisibilityTravelTime(FREE, random_field(seed, graph), model, spacing_m=100)
     rng = random.Random(seed)
     for edge in rng.sample(sorted(graph.edges.values(), key=lambda e: e.id), 5):
         a, b = sorted((rng.random(), rng.random()))
@@ -129,24 +132,35 @@ def test_visibility_travel_time_is_exact_and_fifo(seed):
             when = entry + timedelta(seconds=t)
             cell = travel.field.cell_of(point_at(edge.geometry, profile, (k + 0.5) / pieces))
             visibility = travel.field.visibility_in(cell, math.floor(when.timestamp() / 60))
-            x += speed * travel.speed_model.factor(visibility) * dt
+            x += model.speed(speed, travel.limit_of(visibility)) * dt
             t += dt
         assert travel.seconds_between(edge, entry, a, b) == pytest.approx(t, abs=0.1 + 0.002 * t)
         assert check_fifo(travel, edge, DEPART, DEPART + timedelta(minutes=12), timedelta(seconds=1.7)) is None
-        assert travel.min_seconds(edge) <= travel.traversal_seconds(edge, entry)
+        # A road summed in pieces can round an ulp below length / speed; the
+        # search's bounds keep a 1e-9 margin (context.BOUND_SAFETY) for that.
+        assert travel.min_seconds(edge) <= travel.traversal_seconds(edge, entry) * (1 + 1e-12)
 
 
 # --- search correctness ---
 
+# Speed models x fog-risk bases. The harsh model slows most foggy roads of the
+# random networks, so caps of different speeds, chains and hops all come up.
+HARSH = SightDistanceSpeedModel(reaction_s=6.0, friction=0.2)
+SPEEDS = {"sight": (SightDistanceSpeedModel(), "distance"), "harsh": (HARSH, "distance"),
+          "harsh_time": (HARSH, "time"), "table": (VisibilitySpeedModel(), "distance")}
+
+
+@pytest.mark.parametrize("speeds", sorted(SPEEDS))
 @pytest.mark.parametrize("unknown", [0.0, 0.1])
 @pytest.mark.parametrize("seed", range(12))
-def test_search_matches_the_exhaustive_oracle_with_visibility_speeds(seed, unknown):
+def test_search_matches_the_exhaustive_oracle_with_visibility_speeds(seed, unknown, speeds):
     graph = random_graph(seed, size=4)
     rng = random.Random(500 + seed)
     origin, destination = random_point_on_grid(rng), random_point_on_grid(rng)
     field = random_field(seed, graph, unknown)
     assert (field.exposure_floor >= 0) and field.coverage() == (DEPART, DEPART + timedelta(hours=1))
-    travel = VisibilityTravelTime(FREE, field, spacing_m=100)
+    model, basis = SPEEDS[speeds]
+    travel = VisibilityTravelTime(FREE, field, model, spacing_m=100, risk_basis=basis)
     context = SearchContext(graph, CAR, travel, field, DEPART, origin, destination, max_snap_m=600)
     if not context.origin_tiers or not context.destination_tiers:
         pytest.skip("no road near an endpoint")
@@ -242,13 +256,14 @@ def test_a_long_search_settles_for_a_route_proven_close_and_says_how_close(monke
     assert settled >= 3
 
 
-@pytest.mark.parametrize("speeds", [True, False])
+@pytest.mark.parametrize("speeds", [*sorted(SPEEDS), None])
 @pytest.mark.parametrize("seed", range(6))
 def test_forecast_bound_is_admissible_along_real_routes(seed, speeds):
     """From every node of a route, whenever it passes, the bound is below the cost still paid."""
     graph = random_graph(seed, size=6)
     field = random_field(seed, graph)
-    travel = VisibilityTravelTime(FREE, field, spacing_m=100) if speeds else FREE
+    travel = (VisibilityTravelTime(FREE, field, SPEEDS[speeds][0], spacing_m=100, risk_basis=SPEEDS[speeds][1])
+              if speeds else FREE)
     context = SearchContext(graph, CAR, travel, field, DEPART, Coordinate(28.001, 77.001), Coordinate(28.024, 77.024),
                             max_snap_m=600)
     unit, checked = ReferenceScales(1.0, 1.0, 1.0), 0
@@ -597,7 +612,11 @@ def test_open_meteo_plan_end_to_end(open_meteo):
                                            "calibrated_probability": False, "grid_deg": 0.1}
     assert r["coverage"]["roads"]["status"] == "connected" and r["coverage"]["forecast"]["status"] == "full"
     assert r["provenance"]["travel_time"] == "visibility_adjusted_free_flow"
-    assert "reduced by uncalibrated factors" in r["disclaimer"]
+    assert r["provenance"]["speed_model"] == {"model": "stopping_sight_distance", "reaction_s": 2.5,
+                                              "friction": 0.35, "min_kph": 10.0, "fog_risk_basis": "distance"}
+    assert "reduced where low visibility is forecast" in r["disclaimer"]
+    # 300 m stops a car from 135 km/h: no road here is slowed.
+    assert all(route["fog_delay_s"] == 0 for route in r["routes"])
     assert asked_once(open_meteo)  # one download for the whole corridor, none per road
     route = r["routes"][0]
     # 300 m is moderate fog: severity(300) fog-risk seconds per second driven
@@ -622,7 +641,8 @@ def test_open_meteo_plan_end_to_end(open_meteo):
     clear = http().post("/api/v1/optimize-route", json=request_body()).json()
     assert clear["routes"][0]["exposure"]["value"] == 0
     fastest = next(x for x in r["routes"] if "fastest" in x["roles"])
-    assert fastest["drive_s"] == pytest.approx(clear["routes"][0]["drive_s"] / 0.40, rel=1e-3)
+    # Stopping sight distance at 300 m allows more than any road's speed here.
+    assert fastest["drive_s"] == pytest.approx(clear["routes"][0]["drive_s"], rel=1e-6)
 
 
 def test_default_time_bucket_follows_the_forecast_unless_the_client_sets_one(open_meteo, monkeypatch):
@@ -681,7 +701,8 @@ def test_departure_beyond_the_forecast_is_not_scored(open_meteo):
 
 def test_departure_window_waits_for_forecast_fog_to_clear(open_meteo):
     clears = DEPART.replace(minute=0) + timedelta(hours=2)  # 02:00 hour is clear, so from 01:30
-    open_meteo.visibility = lambda lat, lon, when: 100.0 if when < clears else 20_000.0
+    # These are 20 km/h streets: 10 m (a cap of 12 km/h) slows them, so the fog also lengthens the drive.
+    open_meteo.visibility = lambda lat, lon, when: 10.0 if when < clears else 20_000.0
     b = request_body(latest_departure=(DEPART + timedelta(hours=3)).isoformat())
     b["preferences"] = {**b.get("preferences", {}), "wait_weight": 0.0, "exposure_weight": 1.0}
     r = http().post("/api/v1/optimize-route", json=b).json()
@@ -747,11 +768,13 @@ def test_navigation_replans_when_off_the_road_or_stale_but_not_for_driving_along
     assert trip["warning"] == "SIMULATED LOCATION"
     last = len(line) // 2
     along = report(c, trip, line[last], 1)
-    assert (along["rerouted"], along["reason"]) == (False, "refresh_interval_not_reached")
-    aside = (line[last][0] + 0.004, line[last][1])
-    assert report(c, trip, aside, 2)["reason"] == "refresh_interval_not_reached"  # planned a moment ago
+    assert (along["rerouted"], along["reason"]) == (False, "on_route")
+    aside = (line[last][0] + 0.004, line[last][1])  # 440 m away
+    # Leaving the road takes three fixes over ten seconds.
+    assert report(c, trip, aside, 2)["reason"] == "off_route_unconfirmed"
+    assert report(c, trip, aside, 5)["off_route_fixes"] == 2
     assert report(c, trip, aside, 30)["reason"] == "replan_failed: origin_snap_failed"  # tried: no road there
-    assert report(c, trip, aside, 31)["reason"] == "refresh_interval_not_reached"
+    assert report(c, trip, aside, 31)["reason"] == "off_route_retry_pending"  # not a plan per report
     due = report(c, trip, line[0], navigation.REFRESH_S + 35)
     assert due["rerouted"] and due["reason"] == "forecast_refresh"
     assert report(c, trip, line[0], 3)["reason"] == "out_of_order_position"
@@ -761,7 +784,8 @@ def test_navigation_replans_when_off_the_road_or_stale_but_not_for_driving_along
 def test_a_failed_replan_keeps_the_last_good_plan():
     c = http()
     trip = start_trip(c)
-    lost = report(c, trip, (28.09, 77.09), 30)
+    for t in (20, 25, 30):
+        lost = report(c, trip, (28.09, 77.09), t)
     assert not lost["rerouted"] and lost["reason"].startswith("replan_failed")
     assert lost["remaining_route"] == trip["route"]
 

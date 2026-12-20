@@ -5,6 +5,7 @@ import { useJourney } from '../state/journeyContext'
 import { BottomSheet } from './BottomSheet'
 import { ForecastPlayer } from './ForecastPlayer'
 import { DirectionsHead, MapTop, RouteActions } from './Directions'
+import { Navigate } from './Navigate'
 import { FindRoutes } from './PlanForm'
 import { SearchScreen } from './SearchScreen'
 import { Status } from './Status'
@@ -32,7 +33,7 @@ function PhoneShell() {
   const onHeight = useCallback((height: number) => setSheet(height), [])
   const done = phase === 'done'
   const results = screen === 'trip' && done
-  const withTop = screen !== 'playback' && screen !== 'pick'
+  const withTop = screen !== 'playback' && screen !== 'pick' && screen !== 'navigate'
   const top = !withTop ? 8 : screen === 'trip' || screen === 'plan' ? 114 : 72
   const insets: Insets = { top, right: 0, bottom: screen === 'pick' ? 150 : sheet, left: 0 }
 
@@ -43,6 +44,7 @@ function PhoneShell() {
     plan: <Plan />,
     trip: done ? <Details /> : <Status />,
     playback: <ForecastPlayer onClose={back} />,
+    navigate: <Navigate />,
   }[screen]
   const step = screen === 'search' ? 'home' : screen === 'trip' ? phase : screen
 
@@ -53,7 +55,7 @@ function PhoneShell() {
         {withTop && <MapTop />}
         {screen !== 'pick' && (
           <BottomSheet
-            label={results ? 'Routes' : screen === 'plan' ? 'Plan your drive' : 'Trip'}
+            label={results ? 'Routes' : screen === 'plan' ? 'Plan your drive' : screen === 'navigate' ? 'Navigation' : 'Trip'}
             mode={results ? 'snap' : 'fit'}
             snap={snap ?? 'peek'}
             onSnap={setSnap}
@@ -127,7 +129,9 @@ function WideShell() {
               <SearchScreen />
             ) : (
               <div className="panel-body">
-                {results ? (
+                {screen === 'navigate' ? (
+                  <Navigate />
+                ) : results ? (
                   <>
                     <div className="panel-summary">
                       <Summary />

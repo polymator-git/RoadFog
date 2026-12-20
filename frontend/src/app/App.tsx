@@ -4,6 +4,7 @@ import { Shell } from '../components/Shell'
 import { DesignContext, useSystemDesign } from '../design/useDesign'
 import { regionIso, dateOf, clockOf } from '../lib/time'
 import { JourneyProvider } from '../state/JourneyProvider'
+import { NavigationProvider } from '../state/NavigationProvider'
 import { NEW_TRIP, type TripForm } from '../state/journeyContext'
 
 const QUARTER_MS = 15 * 60_000
@@ -21,7 +22,9 @@ export function App() {
   return (
     <DesignContext value={design}>
       <JourneyProvider client={client} initialForm={trip}>
-        <Shell />
+        <NavigationProvider client={client}>
+          <Shell />
+        </NavigationProvider>
       </JourneyProvider>
     </DesignContext>
   )

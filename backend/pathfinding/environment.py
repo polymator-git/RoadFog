@@ -45,10 +45,9 @@ from services.weather_api import MAX_STALE_S, Problem, fetch_forecast_for_coordi
 
 from .forecast import FogPrediction, PredictionQuery
 from .prediction import PredictionExposureEvaluator
-from .speed import VisibilitySpeedModel
 from .visibility import fog_probability_severity
 from .visibility import severity as fog_severity
-from .travel_time import VisibilityTravelTime
+from .travel_time import speed_hook_from_env
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +55,10 @@ MODEL_NAME = "open_meteo"
 HOUR = 3600
 DAY = 86_400
 SLOT_S = 1800.0        # half hours, so that every slot lies within one nearest hour
-MAX_CACHED_CELL_DAYS = 20_000
+# Forecast cell-days kept in memory (24 predictions of about 0.4 KB each, plus
+# index): 10,000 is about 120 MB, room for some 15 long trips. Over the limit the
+# cache starts again. Configurable for larger servers.
+MAX_CACHED_CELL_DAYS = int(os.environ.get("FOGROUTE_FORECAST_CACHE_CELL_DAYS", "10000"))
 MAX_FORECAST_CELLS = 500  # places asked about per request; Open-Meteo allows 600 a minute
 
 
@@ -479,11 +481,9 @@ def register_open_meteo() -> OpenMeteoPredictionProvider:
         lambda step: OpenMeteoPredictionProvider(cell_deg=step, satellite_provider=satellite, ttl_s=1.0,
                                                  retry_s=1.0, stored_only=True),
         lambda prediction: None if (rate := exposure_of(prediction, 1.0)) is None else 100.0 * rate))
-    slow_down = os.environ.get("FOGROUTE_VISIBILITY_SPEEDS", "").strip().lower() not in ("0", "false", "no", "off")
-    speeds = VisibilitySpeedModel()
     register_exposure_model(
         MODEL_NAME, lambda spec, start: forecast_exposure(provider, formula), synthetic=False,
-        travel_time=(lambda base, exposure: VisibilityTravelTime(base, exposure, speeds)) if slow_down else None)
+        travel_time=speed_hook_from_env())
     return provider
 
 
@@ -539,5 +539,7 @@ def register_station_model(open_meteo_provider: OpenMeteoPredictionProvider):
         evaluator.time_units = formula in TIME_UNIT_FORMULAS
         return evaluator
 
-    register_exposure_model(STATION_MODEL_NAME, factory, synthetic=False)
+    # Station answers carry no visibility and so keep free-flow speeds; where
+    # Open-Meteo answers, its visibility sets the speed (speed.py).
+    register_exposure_model(STATION_MODEL_NAME, factory, synthetic=False, travel_time=speed_hook_from_env())
     return composite

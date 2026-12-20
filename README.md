@@ -132,11 +132,9 @@ For every trip it offers up to three routes on substantially different roads,
 each with its time, distance and expected fog. It also compares departure
 times across a window, so it can say whether leaving later avoids the fog.
 
-FogRoute is a route planner with **simulated navigation**. "Play forecast"
-moves the vehicle along the chosen route on a forecast clock and shows the
-conditions it is expected to meet. The browser's location can be used once,
-as a starting point. Live GPS tracking is not implemented yet (see
-[future improvements](#limitations-and-future-improvements)).
+Once a route is chosen it can be followed with live GPS navigation (feature 6),
+or replayed with "Play forecast", which moves the vehicle along the route on a
+forecast clock and shows the conditions it is expected to meet.
 
 ![Home screen with the map, recent trips and place search](docs/images/home.png)
 *The main interface: search for a destination and plan a trip.*
@@ -159,6 +157,26 @@ exact arrival time at its road segment, so fog that forms after departure is
 counted where and when the vehicle meets it, not frozen at the start of the
 trip. Time and fog are balanced by a weight the user picks (see
 [How it works](#how-fogroute-works)).
+
+**Visibility-dependent speeds.** Where the forecast visibility is too short to
+stop within, the search assumes slower driving on that road, at that time.
+The cap is the speed whose stopping distance equals the visibility, using
+Indian road-design values (IRC:73 / IRC:66: 2.5 s reaction time, friction
+0.35), and never above the road's normal speed:
+
+| Visibility | 20 m | 50 m | 100 m | 150 m | 200 m |
+| --- | --- | --- | --- | --- | --- |
+| Speed cap | 21 km/h | 43 km/h | 68 km/h | 89 km/h | 106 km/h |
+
+So moderate fog and better slow nothing, and dense fog slows the fastest roads
+first. These caps are **conservative design assumptions based on stopping
+distance, not measured Indian driving behaviour**: real speeds in fog may be
+higher or lower, and night-time headlight range, wet roads and heavy
+vehicles' longer braking are not modelled. The caps need a visibility figure,
+so the station model's outputs, which are probabilities of fog rather than
+visibilities, do not currently produce speed caps; Open-Meteo forecasts and
+the simulated scenarios do. The slowdown is part of the search itself, not
+added afterwards, and each route reports how much time fog adds to it.
 
 ### 4. Interactive fog map
 
@@ -199,6 +217,34 @@ would win, and shows which route wins across a range of weights.
 *The route comparison. A 17-minute detour avoids 30 minutes of fog risk
 (simulated fog).*
 
+### 6. Live GPS navigation
+
+"Navigate" follows the chosen route with the device's GPS. The app shows
+whether you are on the route, the time and distance left, the current and
+next road, the forecast visibility where you are, and the GPS accuracy; the
+map shows your position, heading and accuracy. There are **no voice prompts
+and no turn-by-turn instructions**.
+
+- **Off-route rerouting without false alarms.** A position counts as off the
+  route only beyond 50 m, or 2.5 × its stated GPS accuracy if that is larger.
+  Leaving the route takes three such positions in a row over at least 10 s;
+  positions less accurate than 100 m are ignored. Only then does the server
+  plan a new route from where the vehicle is.
+- **Light on the network.** Progress is worked out on the phone. Positions go to
+  the server about every 10 s and 100 m on the road, and every 3 s only while
+  the vehicle seems to be off it.
+- **Simulated drive, kept separate.** For demonstrations, "Simulate drive"
+  moves a vehicle along the route at 1–60× the planned speeds, with a button to
+  leave the route. It is labelled SIMULATED on the map and in the panel, and
+  the server is told the positions are simulated.
+
+<img src="docs/images/navigation-reroute.png" alt="Navigation panel after a reroute: on route, rerouted once, 11 minutes and 9 km left" width="320">
+
+*After leaving the route, navigation replans from the new position. Captured
+in headless Chrome at phone size, with GPS positions emulated by the test (the
+app itself was in its live-GPS mode). Navigation has not yet been tested on a
+phone in a moving vehicle.*
+
 ---
 
 ## How FogRoute works
@@ -216,9 +262,14 @@ would win, and shows which route wins across a range of weights.
    over free-flow travel time, plus a forecast-aware lower bound. Both are
    admissible: they never overestimate the remaining cost. Very long searches
    may stop once a route is proven within 3% of the best, and say so.
-5. **Price time and fog.** Score each segment by its travel time, at
-   free-flow road speeds, and by its fog risk at that arrival time. Fog does
-   not slow the vehicle in the production model; it adds a separate penalty.
+5. **Price time and fog.** Score each segment by its travel time and its fog
+   risk at that arrival time. The travel time uses the road's free-flow speed,
+   capped where the forecast visibility is too short to stop within (see
+   feature 3). Fog risk is counted per minute at free-flow speed, i.e. per
+   length of foggy road, so the slowdown is charged once, as time, and not a
+   second time as extra fog risk. The search's estimates still never
+   overestimate: the caps only lower speeds, and the forecast-aware bound uses
+   the best speed any part of the road can have in its time window.
 6. **Find and compare routes.** Find the fastest route, compare departure
    times across the window, then find the best-scoring route and alternatives
    on substantially different roads at the chosen departure.
@@ -229,13 +280,13 @@ The objective is:
 cost = travel time + λ × fog-risk time
 ```
 
-**Fog-risk time** is the time spent in fog, weighted by how dense it is. The
-weight rises linearly in log(visibility) between these points, following
-the IMD fog categories:
+**Fog-risk time** is the time it takes to drive the foggy road at free-flow
+speed, weighted by how dense the fog is. The weight rises linearly in
+log(visibility) between these points, following the IMD fog categories:
 
 | Visibility | 1 km or more | 500 m | 200 m | 50 m or less |
 | --- | --- | --- | --- | --- |
-| Weight per minute driven | 0 | 0.25 | 1 | 3 |
+| Weight per minute (at free-flow speed) | 0 | 0.25 | 1 | 3 |
 
 **λ** is the user's priority: Fastest (×0), Mostly time (×0.5), Balanced (×1,
 the default), Mostly less fog (×2) or Least fog (×5). At λ = 1, a minute in
@@ -278,13 +329,21 @@ forecast source**, and the app labels it as such.
 
 ## Results and testing
 
-- **Backend:** 787 tests pass.
-- **Frontend:** 212 tests pass; type-checking and linting are clean.
+- **Backend:** 932 tests pass, plus 12 on the real India road store. They
+  include checks of the search against an exhaustive search, with and without
+  visibility-dependent speeds. One memory test fails only on macOS.
+- **Frontend:** 231 tests pass; type-checking and linting are clean.
 - **Live app:** tested in headless Chrome on desktop and on a 412 px phone
   screen, covering search, routes, map colours, popups, the route comparison
   and the visibility chart. No console errors.
+- **Navigation:** tested in headless Chrome with emulated GPS positions: GPS
+  wander near the road, weak signal, leaving the route and rerouting, the
+  simulated drive, and refused location permission. Not yet tested on a phone
+  in a vehicle.
 - **Response time:** typical regional routes come back in 2–5 seconds on the
   deployed backend, including three routes and a departure-time comparison.
+  Visibility-dependent speeds added about 0.4 s to a 4.2 s plan in local
+  tests, and up to about 3 s where dense fog lies on fast roads.
 
 Representative routes on the live app:
 
@@ -303,15 +362,19 @@ Representative routes on the live app:
   fog patches.
 - **Live METAR ingestion.** Connect live observations so the station model
   answers in production.
-- **Simulated navigation only.** Live GPS tracking, with off-route detection
-  and rerouting, is planned.
-- **Free-flow speeds.** Travel times use free-flow road speeds. Fog adds a
-  separate risk penalty but does not reduce the predicted speed, and there is
-  no live traffic data yet.
+- **Navigation testing.** GPS navigation has been tested with emulated
+  positions only, not on a phone in a moving vehicle. It has no voice or
+  turn-by-turn guidance, and sessions are held in the memory of a single
+  backend task, so a restart loses them (the app opens a new one).
+- **Speeds in fog.** The speed caps are stopping-distance design assumptions,
+  not measured Indian driving behaviour, and the station model's probability
+  outputs do not produce caps. There is no live traffic data.
 - **Small-town search.** Improve geocoding and ranking for smaller places.
 - **Scalability.** The backend runs as a single Fargate task (1 vCPU, 2 GB)
-  with two concurrent planning slots. Cross-country trips and traffic peaks
-  need larger tasks or horizontal scaling.
+  with two concurrent planning slots. To stay within its memory, trips longer
+  than 1,000 km in a straight line are refused with a request to plan them in
+  stages, and trips over 500 km plan one at a time. Cross-country trips and
+  traffic peaks need larger tasks or horizontal scaling.
 
 ---
 

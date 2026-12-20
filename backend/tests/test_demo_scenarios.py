@@ -116,7 +116,10 @@ def check_consistency(answer):
         assert cost["fog_s"] == pytest.approx(cost["fog_weight"] * route["exposure"]["value"], abs=0.5)
         assert sum(s["exposure"] for s in segments) == pytest.approx(route["exposure"]["value"], abs=1.0)
         # Segment colours come from the visibility predicted there, and cost follows it.
-        from_visibility = sum(severity(s["predicted_visibility_m"]) * s["duration_s"] for s in segments)
+        # Fog risk is counted over free-flow seconds (fog_risk_basis "distance"), so
+        # slowing in fog lengthens the drive without adding to it.
+        from_visibility = sum(severity(s["predicted_visibility_m"]) * s["free_flow_s"] for s in segments)
+        assert route["fog_delay_s"] == pytest.approx(sum(s["duration_s"] - s["free_flow_s"] for s in segments), abs=2)
         assert from_visibility == pytest.approx(route["exposure"]["value"], rel=0.1, abs=30)
         for s in segments:
             assert s["fog_risk_rate"] == pytest.approx(severity(s["predicted_visibility_m"]), abs=1e-3)

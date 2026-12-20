@@ -52,6 +52,7 @@ candidates and these bounds.
 
 import heapq
 import math
+import os
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -133,6 +134,14 @@ def _loop_exits(context: SearchContext, label: "_Label", node: int) -> set | Non
 
 
 CHECKPOINT = 32  # labels store their passed nodes every this many edges
+# Labels pushed by one search, a memory ceiling. A pushed label stays in the
+# heap until popped, and each CHECKPOINT-th one copies its route's nodes, so
+# memory grows with pushes times route length: on a 1,900 km trip in fog the
+# balanced search pushed about 110,000 labels a second at about 1.3 KB each and
+# filled 2 GB in seconds. Normal searches on trips up to 1,000 km pushed at most
+# 385,000 (about 0.8 KB each). Reaching the ceiling truncates the search like
+# ``max_labels`` does: the best route found so far, flagged as possibly not optimal.
+MAX_PUSHED = int(os.environ.get("FOGROUTE_MAX_SEARCH_PUSHES", "500000"))
 
 
 class _Label:
@@ -225,6 +234,7 @@ class _Search:
         self.settled = False
         self.unknown_exposure, self.unknown_penalty_per_s = unknown_exposure, unknown_penalty_per_s
         self.edge_factors = edge_factors or {}
+        self.max_pushed = MAX_PUSHED
         self.counters = dict(expanded=0, pushed=0, labels=0, max_labels_at_state=0,
                              approximate_merges=0, pruned_horizon=0, pruned_loops=0,
                              unknown_exposure_edges=0)
@@ -385,6 +395,9 @@ class _Search:
 
         def push(key, label: _Label, f: float) -> None:
             nonlocal seq
+            if counters["pushed"] >= self.max_pushed:
+                self.truncated = True
+                return
             current = best.get(key)
             if current is not None:
                 if label.t != current.t:
@@ -540,6 +553,7 @@ def search_route(
     max_duration_s: float | None = None,
     max_labels_per_state: int = 256,
     max_labels: int = 5_000_000,
+    max_pushed: int | None = None,
     timeout_s: float = 60.0,
     unknown_exposure: UnknownExposurePolicy = "avoid",
     unknown_penalty_per_s: float | None = None,
@@ -613,7 +627,7 @@ def search_route(
     else:
         mode, resolution = "bucketed", float(time_resolution_s)
 
-    key = (weights, scales, mode, resolution, max_duration_s, max_labels_per_state, max_labels, unknown_exposure,
+    key = (weights, scales, mode, resolution, max_duration_s, max_labels_per_state, max_labels, max_pushed, unknown_exposure,
            unknown_penalty_per_s, allow_loops, tolerance, cost_cap,
            forecast_bound.applies(context), context.exposure_floor)
     if not edge_factors and key in context.results:
@@ -624,6 +638,8 @@ def search_route(
     search = _Search(context, weights, scales, resolution, max_duration_s, max_labels_per_state,
                      max_labels, began + timeout_s, unknown_exposure, unknown_penalty_per_s or 0.0,
                      not allow_loops, edge_factors, tolerance, cost_cap)
+    if max_pushed is not None:
+        search.max_pushed = max_pushed
 
     def finish(path: PathResult, cost=None, arrival=None) -> TimeDependentRoute:
         gap = None

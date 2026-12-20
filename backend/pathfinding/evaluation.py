@@ -28,6 +28,7 @@ class EdgeTraversal:
     length_m: float
     duration_s: float
     exposure: ExposureEstimate
+    free_flow_s: float | None = None  # the same stretch at free flow; less than duration_s by fog slowing
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class RouteEvaluation:
     exposure_units: str
     warnings: tuple[str, ...]
     problems: tuple[str, ...]  # feasibility violations found on replay
+    # Driving seconds at free flow; less than ``metrics.drive_s`` by the fog slowdown.
+    free_flow_s: float | None = None
 
     @property
     def valid(self) -> bool:
@@ -71,6 +74,9 @@ def evaluate_route(
     elapsed = 0.0
     traversals, statuses, bases = [], Counter(), Counter()
     exposure_total = 0.0
+    free_total = 0.0
+    risk_seconds = getattr(travel_time, "risk_seconds", None)
+    free_seconds = getattr(travel_time, "free_seconds", None)
 
     for i, edge_id in enumerate(path.edges):
         edge = graph.edges[edge_id]
@@ -84,13 +90,18 @@ def evaluate_route(
         entry = start + timedelta(seconds=elapsed)
         elapsed += duration
         exit_ = start + timedelta(seconds=elapsed)
-        estimate = exposure.evaluate(edge, entry, exit_, a, b)
+        weight = risk_seconds(edge, a, b, duration) if risk_seconds is not None else None
+        estimate = (exposure.evaluate(edge, entry, exit_, a, b) if weight is None
+                    else exposure.evaluate(edge, entry, exit_, a, b, weight_s=weight))
+        free = free_seconds(edge, a, b) if free_seconds is not None else duration
+        free_total += free
         statuses[estimate.status] += 1
         if estimate.cost is not None:
             exposure_total += estimate.cost
         if hasattr(travel_time, "speed_kph"):
             bases[travel_time.speed_kph(edge)[1]] += 1
-        traversals.append(EdgeTraversal(edge_id, entry, exit_, a, b, (b - a) * edge.length_m, duration, estimate))
+        traversals.append(EdgeTraversal(edge_id, entry, exit_, a, b, (b - a) * edge.length_m, duration, estimate,
+                                        free))
 
     warnings = list(graph.metadata.get("warnings", ()))
     if bases["class_default"]:
@@ -99,7 +110,7 @@ def evaluate_route(
         warnings.append("estimated free-flow ETA; no live traffic")
     elif travel_time.source.startswith("visibility_adjusted"):
         warnings.append("ETA assumes slower driving where low visibility is forecast"
-                        " (uncalibrated speed factors); no live traffic")
+                        " (a design assumption, not measured speeds); no live traffic")
     unknown = {s: n for s, n in statuses.items() if s != "ok"}
     if unknown:
         status = "outside_horizon" if "outside_horizon" in unknown else "unavailable"
@@ -129,4 +140,5 @@ def evaluate_route(
         exposure_units=exposure.units,
         warnings=tuple(warnings),
         problems=problems,
+        free_flow_s=free_total,
     )

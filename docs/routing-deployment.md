@@ -86,7 +86,12 @@ Environment variables, which may also be set in `backend/.env` (see
 | `FOGROUTE_MAX_CONCURRENT_PLANS` | 2 | Plans computed at once per worker; others queue |
 | `FOGROUTE_DEFAULT_EXPOSURE_MODEL` | `open_meteo` | Model used when a request names none. `synthetic` is for demos and tests only |
 | `FOGROUTE_FOG_INDEX` | `visibility` | Exposure index of `open_meteo`: `visibility` or `combined` |
-| `FOGROUTE_VISIBILITY_SPEEDS` | 1 | Set 0 to keep free-flow speeds in fog |
+| `FOGROUTE_VISIBILITY_SPEEDS` | `sight` | Speeds in fog: `sight` caps speed at what can stop within the forecast visibility (design assumption, not measured driving); `table` the older uncalibrated factors; `off` free flow |
+| `FOGROUTE_FOG_RISK_BASIS` | `distance` | Fog risk per free-flow second, so a fog slowdown is counted once (approach B); `time` counts it per second actually driven (approach A) |
+| `FOGROUTE_FOG_REACTION_S`, `_FRICTION`, `_MIN_KPH` | 2.5, 0.35, 10 | Stopping-sight-distance parameters (IRC design values) |
+| `FOGROUTE_MAX_TRIP_KM`, `FOGROUTE_LONG_TRIP_KM` | 1000, 500 | Longest trip planned (straight line); trips longer than the second plan alone. See "Trip size limit" in `docs/fog-routing.md` |
+| `FOGROUTE_MAX_SEGMENTS`, `FOGROUTE_MAX_SEARCH_PUSHES` | 700000, 500000 | Corridor size and search-label ceilings that keep a plan within the 2 GB task |
+| `FOGROUTE_GRAPH_CACHE_EDGES`, `FOGROUTE_FORECAST_CACHE_CELL_DAYS` | 300000, 10000 | Memory held between requests by the graph and forecast caches |
 | `FOGROUTE_FORECAST_CELL_DEG` | 0.1 | Forecast grid; smaller cells use more of the Open-Meteo quota |
 | `FOGROUTE_WEATHER_CALLS_PER_DAY`, `_HOUR`, `_MINUTE` | 8000, 2000, 550 | Open-Meteo calls the app allows itself. Keep them below the service's limits |
 | `FOGROUTE_WEATHER_DB` | `weather.sqlite` in `FOGROUTE_CACHE_DIR` | Stored forecasts and the record of calls |

@@ -59,17 +59,31 @@ class Hops(dict):
         self.first_slot = math.floor(begins / self.slot_s)
         self.slots = range(self.first_slot, math.floor(self.ends / self.slot_s) + 1)
         self.free = context.fastest_seconds()
-        self.factor = None if context._speeds is not None else travel._factor
+        self.travel = None if context._speeds is not None else travel
+        # A speed cap slows roads of different speeds differently: a hop then
+        # keeps to roads of one free-flow speed (``_make``).
+        self.per_speed = self.travel is not None and not getattr(travel.speed_model, "kind", "").startswith("factor")
+        # Fog risk on free-flow seconds: the hop's exposure is ``rate * spent``
+        # with ``spent = free * slowness``, so the rate is divided by the slowness.
+        self.by_distance = self.travel is not None and getattr(travel, "risk_basis", "time") == "distance"
         self.rate_at = field.rate_at
         self.cells: dict = {}
 
-    def conditions(self, cell) -> list:
-        known = self.cells.get(cell)
+    def conditions(self, cell, speed: float = 1.0) -> list:
+        # A factor table slows every speed alike: one entry per cell.
+        speed = speed if self.per_speed else 1.0
+        key = (cell, speed)
+        known = self.cells.get(key)
         if known is None:
-            known = self.cells[cell] = [
-                (1.0 if self.factor is None else 1.0 / self.factor(cell, slot), self.rate_at(cell, slot))
-                for slot in self.slots]
+            known = self.cells[key] = [self._condition(cell, slot, speed) for slot in self.slots]
         return known
+
+    def _condition(self, cell, slot: int, speed: float):
+        slowness = 1.0 if self.travel is None else self.travel.slowness(cell, slot, speed)
+        rate = self.rate_at(cell, slot)
+        if rate is not None and self.by_distance:
+            rate /= slowness
+        return slowness, rate
 
     def __missing__(self, eid: EdgeId):
         self[eid] = hop = self._make(eid)
@@ -83,6 +97,7 @@ class Hops(dict):
         if cell is None or self.chains.chain[road] == NONE:
             return None
         seconds, metres, roads = float(self.free[road]), edge.length_m, []
+        speed = self.travel.base.speed_kph(edge)[0] / 3.6 if self.per_speed else 1.0
         while True:
             road = int(after[road])
             if road == NONE:
@@ -91,8 +106,10 @@ class Hops(dict):
             exits = self.static.successors(edge)
             if len(exits) != 1 or exits[0].id != following.id:
                 break
+            if self.per_speed and self.travel.base.speed_kph(following)[0] / 3.6 != speed:
+                break
             edge = following
             seconds += float(self.free[road])
             metres += edge.length_m
             roads.append(edge.id)
-        return seconds, metres, self.conditions(cell), tuple(roads), edge
+        return seconds, metres, self.conditions(cell, speed), tuple(roads), edge

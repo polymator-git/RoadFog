@@ -7,6 +7,7 @@ export type ApiErrorKind =
   | 'roads_unavailable'
   | 'no_forecast_model'
   | 'invalid'
+  | 'not_found'
   | 'server'
 
 /** For coverage refusals: per trip end, whether it is in India and on the server's road map. */
@@ -34,6 +35,7 @@ const KIND_BY_CODE: Record<string, ApiErrorKind> = {
   unknown_exposure_model: 'no_forecast_model',
   invalid_request: 'invalid',
   timeout: 'timeout',
+  navigation_not_found: 'not_found',
 }
 
 /** Turns any error body the API documents (both `detail` shapes) into an ApiError. */

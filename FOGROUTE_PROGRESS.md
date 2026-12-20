@@ -126,5 +126,38 @@ Tested on the Amplify address:
 sent straight to the proxy ran the 2 GB backend task out of memory (exit 137). ECS
 replaced it on revision 2 and service was back about 3 minutes later; both frontends
 returned 502/503 meanwhile. This weakness predates the migration: any client can ask
-for a search that large. Options (not applied; need approval): 4 GB task memory (about
-+$4.5 a month) or a backend limit on search size.
+for a search that large.
+
+**Trip size limit (written and tested locally, not deployed; awaiting review).**
+Cause, found by reproducing it under the same 2 GB limit: the fixed `balanced`
+fog-aware search on very long routes in fog (memory grows with labels pushed ×
+route length), on top of up to about 1.1 GB that earlier requests leave behind.
+The number of alternatives barely matters (+55 MB for three). Changes: trips over
+1,000 km in a straight line are refused before any work (422, shown by both
+frontends as "too long to plan"); a 500,000-label push ceiling per search; trips
+over 500 km plan alone; caches capped by size (graphs 300,000 edges, forecasts
+10,000 cell-days); freed memory returned after each plan; corridor cap 700,000
+segments. Backend tests: 797 passed, 28 skipped (one existing macOS-only failure).
+Details and measurements: [docs/fog-routing.md](docs/fog-routing.md), section 6.
+
+## GPS navigation and visibility-dependent speeds, 20 December 2026 (local, not deployed; awaiting review)
+
+- **Speeds in fog, inside the search.** Every fog model now caps a road's speed at
+  the speed that can stop within the forecast visibility (stopping sight distance,
+  IRC design values t = 2.5 s, f = 0.35; a design assumption, not measured
+  driving). Moderate fog and better slow nothing; dense fog slows fast roads
+  first. Fog risk is counted on free-flow seconds (approach B) so slowing is not
+  charged twice; `FOGROUTE_FOG_RISK_BASIS=time` gives approach A. Heuristics stay
+  admissible (checked against exhaustive search for both models and bases).
+  Routes report `fog_delay_s`; demo break-even weights A 0.58 → 0.57, C 0.49 →
+  0.40; others unchanged. A demo plan: 4.2 s → 4.6 s.
+- **Live GPS navigation.** The web app follows the chosen route with
+  `watchPosition`, works out progress on the device, and reports positions
+  sparingly (10 s / 100 m on the road, 3 s when off it). The server confirms
+  leaving the road (3 fixes over 10 s, threshold max(50 m, 2.5 × accuracy),
+  fixes worse than 100 m ignored) before replanning from the current position.
+  The simulated drive is a separate, labelled mode. No voice or turn-by-turn.
+- Tests: backend 932 passed, 31 skipped (the existing macOS-only memory failure);
+  12 regional tests pass on the India store; frontend 231 passed, typecheck, lint and build clean.
+  Details: [docs/fog-routing.md](docs/fog-routing.md) "Speeds",
+  [docs/PATHFINDING_INTEGRATION.md](docs/PATHFINDING_INTEGRATION.md) "Navigation sessions".

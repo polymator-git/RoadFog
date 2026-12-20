@@ -171,10 +171,15 @@ class RoutePlan:
 
 
 class GraphCache:
-    """Thread-safe LRU of corridor graphs, loading each key once."""
+    """Thread-safe LRU of corridor graphs, loading each key once.
 
-    def __init__(self, capacity: int = 4):
+    Holds at most ``capacity`` graphs and, with ``max_edges``, at most that
+    many edges in all: a few long corridors take as much memory as many short
+    ones. The graph just loaded is always kept, whatever its size."""
+
+    def __init__(self, capacity: int = 4, max_edges: int | None = None):
         self.capacity = capacity
+        self.max_edges = max_edges
         self._graphs: OrderedDict = OrderedDict()
         self._lock = threading.Lock()
         self._loading: dict = {}
@@ -197,7 +202,9 @@ class GraphCache:
                 self.misses += 1
                 self._graphs[key] = graph
                 self._graphs.move_to_end(key)
-                while len(self._graphs) > self.capacity:
+                while len(self._graphs) > self.capacity or (
+                        len(self._graphs) > 1 and self.max_edges is not None
+                        and sum(_edge_count(g) for g in self._graphs.values()) > self.max_edges):
                     _, evicted = self._graphs.popitem(last=False)
                     if isinstance(evicted, RoadGraph):
                         evicted.forget()
@@ -207,6 +214,13 @@ class GraphCache:
     def clear(self) -> None:
         with self._lock:
             self._graphs.clear()
+
+
+def _edge_count(graph) -> int:
+    try:
+        return len(graph.edges)
+    except TypeError:
+        return 0
 
 
 def _anchor(point: Coordinate, step: float) -> Coordinate:
@@ -221,6 +235,7 @@ class RoutingEngine:
         travel_time: Callable[[object], TravelTimeProvider] | None = None,
         specs=DEFAULT_EXPANSION,
         cache_size: int = 4,
+        cache_edges: int | None = None,
         anchor_deg: float = 0.01,
     ):
         """``select_provider(origin, destination)`` returns a ``GraphProvider``
@@ -230,7 +245,7 @@ class RoutingEngine:
         self.select_provider = select_provider
         self.travel_time = travel_time or (lambda provider: FreeFlowTravelTime())
         self.specs = tuple(specs)
-        self.cache = GraphCache(cache_size)
+        self.cache = GraphCache(cache_size, cache_edges)
         self.anchor_deg = anchor_deg
 
     @staticmethod

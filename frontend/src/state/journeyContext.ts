@@ -156,7 +156,7 @@ export function buildRequest(form: TripForm, departAt?: string): OptimizeRequest
 
 export type PickTarget = 'origin' | 'destination'
 /** The steps of planning a trip. Loading, results and failures all happen on `trip`. */
-export type Screen = 'home' | 'search' | 'pick' | 'plan' | 'trip' | 'playback'
+export type Screen = 'home' | 'search' | 'pick' | 'plan' | 'trip' | 'playback' | 'navigate'
 export type Snap = 'peek' | 'half' | 'full'
 
 export interface MapLayers {

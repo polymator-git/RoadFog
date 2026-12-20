@@ -15,7 +15,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/optimize-route \
 | `POST /api/v1/optimize-route` | Route alternatives and, given a window, the best departure time |
 | `GET /api/v1/forecast/field` | Hourly cloud cover and fog for a map area (see below) |
 | `POST /api/v1/routing/prewarm` | Load and cache the road graph for `{origin, destination}` ahead of requests |
-| `POST /api/v1/navigation/start`, `POST …/{session_id}/location`, `GET`/`DELETE …/{session_id}` | Follow a trip and replan from reported positions (see `PATHFINDING_INTEGRATION.md`) |
+| `POST /api/v1/navigation/start`, `POST …/{session_id}/location`, `GET`/`DELETE …/{session_id}` | Follow a chosen route and replan from reported GPS positions once leaving it is confirmed (see `PATHFINDING_INTEGRATION.md`, "Navigation sessions") |
 | `GET /api/v1/routing/status` | Regions, storage health, exposure models, plan slots, cache counters, weather calls used and allowed (`weather_calls`; no filesystem paths) |
 
 ## Conventions
@@ -171,6 +171,7 @@ Recorded from the Northern India store, with geometry and segments cut to their 
 | `routes[].fog_stretches` | The route as consecutive stretches of one `level` (`none`, `light`, `moderate`, `dense`, `unknown`): `start` and `end` coordinates, `start_m`, `end_m`, `entry`, `exit`, `duration_s`, `exposure`, `minimum_visibility_m`, `source`, `data_status` (`current`, `stale`, `unavailable`, `synthetic`) and `geometry_start`. `none` means no fog is predicted, not that the road is safe. `confidence` appears only if the model supplies one |
 | `routes[].exposure.status` | `ok`, `unavailable` or `outside_horizon`; `value` is `null` unless `ok` |
 | `routes[].fog_summary` | With point forecasts (`open_meteo`, `station_model`, `demo_scenario`): `minimum_visibility_m`, `worst_band`, `low_visibility_s` (under 1 km), `dense_fog_s` (under 200 m), `unknown_s`, `peak_fog_risk_rate`, `first_low_visibility` {`after_s`, `after_m`, `visibility_m`, `band`, `at`}, `low_visibility_segments`, `unknown_segments`. Segments then also carry `predicted_visibility_m`, `visibility_band` (see [fog-routing.md](fog-routing.md)), `fog_risk_rate`, `fog_probability` (station model only), `effective_speed_kmh`, `fog_score`, `data_source` and `data_valid_time` |
+| `routes[].fog_delay_s` | Seconds the forecast fog adds to the drive by slowing it (drive time minus the same route at free flow); 0 when nothing is slowed. Segments carry `free_flow_s`, and `effective_speed_kmh` is the speed actually assumed. `provenance.speed_model` names the speed model and its parameters (`model`: `stopping_sight_distance` with `reaction_s`, `friction`, `min_kph`, or `factor_table` with `factors`; and `fog_risk_basis`: `distance` or `time`); see [fog-routing.md](fog-routing.md), "Speeds" |
 | `routes[].cost_breakdown` | Each objective term in equivalent seconds of driving: `time_s`, `distance_s`, `fog_s`, `total_s`, `fog_weight` (λ = exposure_weight / time_weight) |
 | `routes[].vs_recommended` | Adds `extra_cost_s` and `break_even_fog_weight`: the λ at which this route and the recommended one cost the same |
 | `objective` | `formula`, `fog_weight`, the weights, `fog_risk_on_time_scale`, and the `visibility_scale` (bands, colours, severity anchors) |
@@ -216,6 +217,8 @@ downloads any, so coverage follows the searched corridors and `partial` is the u
 |---|---|---|
 | 422 | `{"detail": [{"type", "loc", "msg", "input"}]}` | Schema validation (FastAPI's list form) |
 | 422 | `{"detail": {"code", "message"}}` | `outside_coverage`, `graph_too_large`, `invalid_request`, `unknown_exposure_model`, `synthetic_exposure_disabled` |
+
+`graph_too_large` with `"reason": "trip_too_long"` also carries `distance_km` and `limit_km`: trips longer than `FOGROUTE_MAX_TRIP_KM` (default 1,000 km in a straight line) are refused before any work, on `/optimize-route`, `/routing/prewarm` and navigation. See docs/fog-routing.md, "Trip size limit".
 | 503 | `{"detail": {"code": "storage_unavailable", "message"}}` | Road data storage is unavailable |
 | 504 | `{"detail": {"code": "timeout", "message"}}` | No answer within `time_budget_s` + 10 s, queueing included |
 

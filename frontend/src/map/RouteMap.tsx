@@ -12,6 +12,9 @@ import { LEVEL_LABEL, type JourneyView, type RouteView } from '../lib/journey'
 import { conditionAt } from '../lib/playback'
 import { clockOf, duration, shortDuration } from '../lib/time'
 import { useForecastTime, useJourney } from '../state/journeyContext'
+import { useNavigation } from '../state/navigationContext'
+import type { Fix } from '../lib/positionSource'
+import '../components/navigate.css'
 import { LABEL, placeLabels, type Box, type LabelSpot } from './labels'
 import { MapControls, MapKey } from './MapControls'
 import { segmentInfo } from '../lib/fogProfile'
@@ -77,6 +80,36 @@ function Vehicle({ map, route }: { map: MapLibre; route: RouteView }) {
   )
 }
 
+/** Metres per screen pixel at a latitude and zoom (512 px tiles). */
+const metresPerPixel = (lat: number, zoom: number) => (40_075_016.686 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom)
+
+/** Where navigation has the vehicle: real GPS or, clearly marked, a simulated position. */
+function NavMarker({ map, fix }: { map: MapLibre; fix: Fix }) {
+  const [zoom, setZoom] = useState(() => map.getZoom())
+  useEffect(() => {
+    const onZoom = () => setZoom(map.getZoom())
+    map.on('zoom', onZoom)
+    return () => {
+      map.off('zoom', onZoom)
+    }
+  }, [map])
+  const radius = fix.accuracyM ? Math.min(400, fix.accuracyM / metresPerPixel(fix.lat, zoom)) : 0
+  return (
+    <Pin map={map} at={[fix.lat, fix.lon]} order={7}>
+      <span className="nav-position" data-simulated={fix.simulated} aria-label={fix.simulated ? 'Simulated position' : 'Your position'}>
+        {radius > 10 && <span className="nav-accuracy" style={{ width: radius * 2, height: radius * 2 }} />}
+        {fix.headingDeg !== null && (
+          <span className="nav-heading" style={{ rotate: `${fix.headingDeg}deg` }}>
+            <i className="nav-arrow" />
+          </span>
+        )}
+        <span className="nav-dot" />
+        {fix.simulated && <span className="nav-tag">SIMULATED</span>}
+      </span>
+    </Pin>
+  )
+}
+
 /** A route's time on the route itself; the sheet says the rest. */
 function RouteLabel({ route, view, selected, side }: { route: RouteView; view: JourneyView; selected: boolean; side: 'left' | 'right' }) {
   const { select } = useJourney()
@@ -133,6 +166,10 @@ function popupContent(info: NonNullable<ReturnType<typeof segmentInfo>>): HTMLEl
 export default function RouteMap({ insets }: { insets: Insets }) {
   const design = useDesign()
   const { screen, view, selected, shown, selectedId, select, form, phase, field, layers, weather, clock, target, setPlace, back } = useJourney()
+  const navigation = useNavigation()
+  const navRoute = screen === 'navigate' ? (navigation.state?.route ?? null) : null
+  const navFix = screen === 'navigate' ? (navigation.state?.fix ?? null) : null
+  const navRoutes = useMemo(() => (navRoute ? [navRoute] : null), [navRoute])
   const host = useRef<HTMLDivElement>(null)
   const [map, setMap] = useState<MapLibre | null>(null)
   const [supported] = useState(() => document.createElement('canvas').getContext('webgl2') !== null)
@@ -140,10 +177,11 @@ export default function RouteMap({ insets }: { insets: Insets }) {
   const [moved, setMoved] = useState(false)
   const [spots, setSpots] = useState<LabelSpot[]>([])
   const picking = screen === 'pick'
-  const onTrip = screen === 'trip' || screen === 'playback'
+  const navigating = navRoutes !== null
+  const onTrip = screen === 'trip' || screen === 'playback' || navigating
   const showing = onTrip && phase === 'done'
-  const routes = showing && view ? view.routes : NO_ROUTES
-  const drawn = showing ? shown : null
+  const routes = navRoutes ?? (showing && view ? view.routes : NO_ROUTES)
+  const drawn = navRoute ?? (showing ? shown : null)
   const fog = showing ? field : null
   const area = showing ? weather.field : null
   /** Until there is an area forecast, fog is known on the routes only. */
@@ -302,22 +340,40 @@ export default function RouteMap({ insets }: { insets: Insets }) {
 
   const lastBounds = useRef<LngLatBounds | null>(null)
   useEffect(() => {
-    if (!map || picking) return
+    if (!map || picking || navigating) return
     const changed = lastBounds.current !== bounds
     if (!changed && moved) return
     fit.current(true)
     lastBounds.current = bounds
     if (changed && moved) setMoved(false)
-  }, [map, bounds, moved, picking, top, right, bottom, left])
+  }, [map, bounds, moved, picking, navigating, top, right, bottom, left])
+
+  // Navigating: the camera follows the vehicle until the map is moved by hand.
+  const follow = useRef<(animate: boolean) => void>(() => undefined)
+  useEffect(() => {
+    follow.current = (animate) => {
+      if (!map || !navFix) return
+      // Keep the vehicle in the middle of the part of the map not under the sheet.
+      map.easeTo({
+        center: [navFix.lon, navFix.lat],
+        zoom: Math.max(map.getZoom(), 14),
+        offset: [(left - right) / 2, (top - bottom) / 2],
+        duration: animate && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 600 : 0,
+      })
+    }
+  }, [map, navFix, top, right, bottom, left])
+  useEffect(() => {
+    if (navigating && !moved) follow.current(true)
+  }, [navigating, moved, navFix])
 
   useEffect(() => {
-    if (!map || moved) return
+    if (!map || moved || navigating) return
     const refit = () => fit.current(false)
     map.on('resize', refit)
     return () => {
       map.off('resize', refit)
     }
-  }, [map, moved])
+  }, [map, moved, navigating])
 
   // --- labels ---
 
@@ -417,21 +473,27 @@ export default function RouteMap({ insets }: { insets: Insets }) {
               <Icon name="destination" className="map-finish" />
             </Pin>
           )}
-          {selected && drawn && <Vehicle map={map} route={drawn} />}
+          {selected && drawn && !navigating && <Vehicle map={map} route={drawn} />}
+          {navFix && <NavMarker map={map} fix={navFix} />}
           <MapControls
             map={map}
             onFit={
-              bounds && !picking
+              navigating
                 ? () => {
                     setMoved(false)
-                    fit.current(true)
+                    follow.current(true)
                   }
-                : null
+                : bounds && !picking
+                  ? () => {
+                      setMoved(false)
+                      fit.current(true)
+                    }
+                  : null
             }
             moved={moved}
             room={height - top - bottom}
           />
-          {showing && view && drawn && <MapKey view={view} route={drawn} compact={height - top - bottom < 320} />}
+          {showing && view && drawn && !navigating && <MapKey view={view} route={drawn} compact={height - top - bottom < 320} />}
         </>
       )}
       {picking && (

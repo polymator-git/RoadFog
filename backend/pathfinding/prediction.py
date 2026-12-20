@@ -314,8 +314,9 @@ class PredictionExposureEvaluator:
     # --- ExposureEvaluator ---
 
     def evaluate(self, edge: RoadEdge, entry_time: datetime, exit_time: datetime,
-                 start_fraction: float = 0.0, end_fraction: float = 1.0) -> ExposureEstimate:
-        cost, status = self.cost_between(edge, entry_time, exit_time, start_fraction, end_fraction)
+                 start_fraction: float = 0.0, end_fraction: float = 1.0, *,
+                 weight_s: float | None = None) -> ExposureEstimate:
+        cost, status = self.cost_between(edge, entry_time, exit_time, start_fraction, end_fraction, weight_s)
         return ExposureEstimate(cost, status, self.units, self.source)
 
     def rate_at(self, cell: tuple[int, int], slot: int) -> float | None:
@@ -327,8 +328,12 @@ class PredictionExposureEvaluator:
         return rate
 
     def cost_between(self, edge: RoadEdge, entry_time: datetime, exit_time: datetime,
-                     a: float = 0.0, b: float = 1.0) -> tuple[float | None, str]:
-        """``evaluate`` as a plain ``(cost, status)``, for the inner loop of a search."""
+                     a: float = 0.0, b: float = 1.0, weight_s: float | None = None) -> tuple[float | None, str]:
+        """``evaluate`` as a plain ``(cost, status)``, for the inner loop of a search.
+
+        The forecast is read at the times the stretch is driven (between the
+        entry and exit times). ``weight_s``: the seconds exposure is counted on,
+        when not the seconds driven (``VisibilityTravelTime.risk_basis``)."""
         if entry_time.tzinfo is None or exit_time.tzinfo is None:
             raise ValueError("timestamps must be timezone-aware")
         if exit_time < entry_time or not 0 <= a <= b <= 1:
@@ -339,7 +344,7 @@ class PredictionExposureEvaluator:
         cells = self._sampled(edge, a, b)
         samples, slot_s = len(cells), self.slot_s
         entered, duration = (entry_time - EPOCH).total_seconds(), (exit_time - entry_time).total_seconds()
-        share = duration / samples
+        share = (duration if weight_s is None else weight_s) / samples
         total = 0.0
         for k, cell in enumerate(cells):
             slot = math.floor((entered + duration * ((k + 0.5) / samples)) / slot_s)

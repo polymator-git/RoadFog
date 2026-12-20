@@ -59,7 +59,7 @@ from .visibility import describe as visibility_scale_json
 from .visibility import severity as fog_severity
 from .forecast import ExposureEvaluator, FogZone, SyntheticFogExposure
 from .optimizer import PlanCancelled, RouteRequest, RoutingEngine, RoutePlan, forecast_margin
-from .geo import edge_profile, point_at
+from .geo import edge_profile, haversine_m, point_at
 from .prediction import MockFogProvider, PredictionExposureEvaluator
 from .schemas import Closure, Coordinate, VehicleProfile
 from .storage import StorageUnavailableError
@@ -71,11 +71,21 @@ DISCLAIMER = ("Advisory comparison of predicted fog exposure. Exposure is an unc
               "probability of fog or of an accident; no route is guaranteed safe. ETAs are free-flow "
               "estimates without live traffic or closures.")
 SLOWED_DISCLAIMER = DISCLAIMER.replace(
-    "ETAs are free-flow estimates", "ETAs assume free-flow speeds, reduced by uncalibrated factors where low "
-    "visibility is forecast,")
+    "ETAs are free-flow estimates", "ETAs assume free-flow speeds, reduced where low visibility is forecast "
+    "(a design assumption, not measured driving speeds),")
 GRACE_S = 10.0
 PREWARM_TIMEOUT_S = 120.0
 MAX_CONCURRENT = int(os.environ.get("FOGROUTE_MAX_CONCURRENT_PLANS", "2"))
+# Longest trip planned in one search, straight-line distance between the ends.
+# Chosen from memory measurements on the 2 GB task (docs/fog-routing.md, "Trip
+# size limit"): every trip under it stayed below 0.9 GB; longer ones reach the
+# size at which a fog-aware search can exhaust memory. Refused before any road
+# or forecast is loaded.
+MAX_TRIP_KM = float(os.environ.get("FOGROUTE_MAX_TRIP_KM", "1000"))
+# A trip longer than this plans alone, holding every plan slot: with another plan
+# beside it the 2 GB task ran out of memory in a burst test. Shorter trips still
+# run MAX_CONCURRENT at a time.
+LONG_TRIP_KM = float(os.environ.get("FOGROUTE_LONG_TRIP_KM", "500"))
 SYNTHETIC_WARNING = "exposure is SYNTHETIC test data, not a forecast"
 STALE_WARNING = "STALE forecast: the latest one could not be loaded, so an older one is shown and nothing is recommended by it"
 QUOTA_WARNING = "weather forecast allowance used up for now: forecasts that were not loaded before stay unknown"
@@ -239,6 +249,8 @@ EXPOSURE_MODELS: dict[str, tuple[ExposureFactory, bool]] = {
 
 # Travel-time hooks of exposure models that also change speeds: (base, exposure) -> provider.
 TRAVEL_TIME_HOOKS: dict[str, Callable] = {}
+# What each hook's speeds rest on, for provenance (``speed.*.describe`` and the fog-risk basis).
+SPEED_MODELS: dict[str, dict] = {}
 
 
 def register_exposure_model(name: str, factory: ExposureFactory, *, synthetic: bool = False,
@@ -250,10 +262,14 @@ def register_exposure_model(name: str, factory: ExposureFactory, *, synthetic: b
     ``travel_time(base, exposure)`` may wrap the region's travel times, for
     models whose forecast also slows traffic; by default speeds are free flow."""
     EXPOSURE_MODELS[name] = (factory, synthetic)
+    SPEED_MODELS.pop(name, None)
     if travel_time is None:
         TRAVEL_TIME_HOOKS.pop(name, None)
     else:
         TRAVEL_TIME_HOOKS[name] = travel_time
+        described = getattr(travel_time, "describe", None)
+        if described is not None:
+            SPEED_MODELS[name] = described()
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -300,25 +316,28 @@ class PlanSlots:
         self._cond = threading.Condition()
         self.running = self.waiting = 0
 
-    def acquire(self, cancel: threading.Event) -> bool:
+    def acquire(self, cancel: threading.Event, weight: int = 1) -> bool:
+        """Wait for ``weight`` free slots (at most ``capacity``)."""
+        weight = min(max(1, weight), self.capacity)
         with self._cond:
             self.waiting += 1
             try:
-                while self.running >= self.capacity:
+                while self.running + weight > self.capacity:
                     if cancel.is_set():
                         return False
                     self._cond.wait(0.05)
                 if cancel.is_set():
                     return False
-                self.running += 1
+                self.running += weight
                 return True
             finally:
                 self.waiting -= 1
 
-    def release(self) -> None:
+    def release(self, weight: int = 1) -> None:
+        weight = min(max(1, weight), self.capacity)
         with self._cond:
-            self.running -= 1
-            self._cond.notify()
+            self.running -= weight
+            self._cond.notify_all()
 
     def snapshot(self) -> dict:
         with self._cond:
@@ -328,16 +347,32 @@ class PlanSlots:
 _slots = PlanSlots(MAX_CONCURRENT)
 
 
-def _in_slot(work: Callable[[threading.Event], object], cancel: threading.Event):
-    if not _slots.acquire(cancel):
+def is_long_trip(origin: Coordinate, destination: Coordinate) -> bool:
+    return haversine_m(origin, destination) > LONG_TRIP_KM * 1000.0
+
+
+def _return_free_memory() -> None:
+    """Give memory freed by a plan back to the system (glibc keeps it otherwise:
+    about 0.4 GB after a few long plans). Linux only; elsewhere nothing happens."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+def _in_slot(work: Callable[[threading.Event], object], cancel: threading.Event, long: bool = False):
+    weight = _slots.capacity if long else 1  # a long trip plans alone
+    if not _slots.acquire(cancel, weight):
         raise PlanCancelled("cancelled while waiting for a slot")
     try:
         return work(cancel)
     finally:
-        _slots.release()
+        _slots.release(weight)
+        _return_free_memory()
 
 
-async def _run_limited(work: Callable[[threading.Event], object], timeout_s: float):
+async def _run_limited(work: Callable[[threading.Event], object], timeout_s: float, *, long: bool = False):
     """Run ``work(cancel)`` in a worker thread holding a plan slot; 504 on timeout.
 
     On timeout or client disconnect the cancel event is set: a queued call
@@ -345,7 +380,7 @@ async def _run_limited(work: Callable[[threading.Event], object], timeout_s: flo
     cancel = threading.Event()
     try:
         with anyio.fail_after(timeout_s):
-            return await anyio.to_thread.run_sync(_in_slot, work, cancel, abandon_on_cancel=True)
+            return await anyio.to_thread.run_sync(_in_slot, work, cancel, long, abandon_on_cancel=True)
     except TimeoutError as error:
         raise HTTPException(504, {"code": "timeout", "message": "routing exceeded its time budget"}) from error
     finally:
@@ -388,7 +423,9 @@ def default_engine() -> RoutingEngine:
                 return FreeFlowTravelTime(config.default_speeds_kph if config else None)
 
             _engine = RoutingEngine(registry.select, travel_time=travel_time,
-                                    cache_size=int(os.environ.get("FOGROUTE_GRAPH_CACHE", "3")))
+                                    cache_size=int(os.environ.get("FOGROUTE_GRAPH_CACHE", "3")),
+                                    # about 0.25 GB of road graphs kept between requests on the 2 GB task
+                                    cache_edges=int(os.environ.get("FOGROUTE_GRAPH_CACHE_EDGES", "300000")))
             _engine.region_timezones = {rid: c.timezone for rid, c in configs.items()}
             _engine.registry = registry
         return _engine
@@ -564,6 +601,8 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
         "arrival": _iso(ev.arrival, zone),
         "wait_s": _round(scored.wait_s),
         "drive_s": _round(m.drive_s),
+        # Seconds the forecast fog adds to the drive (visibility-dependent speeds); 0 at free flow.
+        "fog_delay_s": _round(max(0.0, m.drive_s - ev.free_flow_s)) if ev.free_flow_s is not None else None,
         "total_s": _round(m.total_s),
         "length_m": _round(m.length_m),
         "exposure": {"value": _round(m.exposure, 2), "status": m.exposure_status, "units": ev.exposure_units,
@@ -604,6 +643,7 @@ def _route_json(index, scored, plan: RoutePlan, zone, include_geometry, include_
                 "edge": list(t.edge_id), "way_ids": list(edge.way_ids), "road_class": edge.road_class,
                 "name": edge.tags.get("name"), "entry": _iso(t.entry_time, zone), "exit": _iso(t.exit_time, zone),
                 "length_m": _round(t.length_m), "duration_s": _round(t.duration_s, 2),
+                "free_flow_s": _round(t.free_flow_s, 2) if t.free_flow_s is not None else None,
                 "exposure": _round(t.exposure.cost, 3), "exposure_status": t.exposure.status,
                 "geometry_start": start_index,
                 **(forecasts[k] if forecasts is not None else {}),
@@ -781,6 +821,7 @@ def plan_response(plan: RoutePlan, request: OptimizeRouteRequest, exposure: Expo
             "graph": {k: graph_meta.get(k) for k in ("source", "region", "osm_timestamp", "built_at")},
             "corridor": plan.graph_info.get("corridor"),
             "travel_time": travel_time or "free_flow_estimate",
+            **({"speed_model": SPEED_MODELS.get(model)} if slowed and SPEED_MODELS.get(model) else {}),
             "exposure": {"model": model, "source": exposure.source, "units": exposure.units,
                          "synthetic": synthetic, "calibrated_probability": False,
                          "grid_deg": getattr(exposure, "cell_deg", None)},
@@ -848,8 +889,24 @@ def _synthetic_refused(model: str) -> HTTPException:
                                           " disabled on this server"})
 
 
+def check_trip_size(origin: Coordinate, destination: Coordinate) -> None:
+    """Refuse a trip longer than ``MAX_TRIP_KM`` before any work is done.
+
+    Uses the code ``graph_too_large`` that clients already show as "too long to
+    plan"; ``distance_km`` and ``limit_km`` say by how much."""
+    km = haversine_m(origin, destination) / 1000.0
+    if km > MAX_TRIP_KM:
+        raise HTTPException(422, {
+            "code": "graph_too_large", "reason": "trip_too_long",
+            "distance_km": round(km), "limit_km": round(MAX_TRIP_KM),
+            "message": (f"This trip is {km:,.0f} km in a straight line; FogRoute plans trips of up to "
+                        f"{MAX_TRIP_KM:,.0f} km in one search. Plan it in stages, through a town on the way."),
+        })
+
+
 def optimize(body: OptimizeRouteRequest, engine: RoutingEngine, cancel: threading.Event | None = None) -> dict:
     """Synchronous core of the endpoint (also usable without HTTP)."""
+    check_trip_size(body.origin.coordinate(), body.destination.coordinate())
     model = body.exposure.model or default_exposure_model()
     if model not in EXPOSURE_MODELS:
         raise HTTPException(422, {"code": "unknown_exposure_model",
@@ -891,7 +948,8 @@ def optimize(body: OptimizeRouteRequest, engine: RoutingEngine, cancel: threadin
 async def optimize_route(body: OptimizeRouteRequest, engine: RoutingEngine = Depends(get_engine)):
     """Fog-aware route alternatives and, given a window, the best departure time."""
     return await _run_limited(lambda cancel: optimize(body, engine, cancel),
-                              body.options.time_budget_s + GRACE_S)
+                              body.options.time_budget_s + GRACE_S,
+                              long=is_long_trip(body.origin.coordinate(), body.destination.coordinate()))
 
 
 class PrewarmIn(BaseModel):
@@ -928,6 +986,8 @@ def _prewarm_forecast(body: PrewarmIn, graph, cancel: threading.Event) -> dict |
 async def prewarm(body: PrewarmIn, engine: RoutingEngine = Depends(get_engine)):
     """Load (and cache) the corridor graph for a journey ahead of requests, and
     with a ``departure_time`` the fog forecast its roads need."""
+    check_trip_size(body.origin.coordinate(), body.destination.coordinate())
+
     def run(cancel):
         from .feasibility import FeasibilityPolicy
         provider = engine.select_provider(body.origin.coordinate(), body.destination.coordinate())
@@ -936,7 +996,8 @@ async def prewarm(body: PrewarmIn, engine: RoutingEngine = Depends(get_engine)):
         return {**{k: v for k, v in info.items() if k not in ("corridor", "probe")}, "connected": connected,
                 "forecast": _prewarm_forecast(body, graph, cancel) if body.departure_time and connected else None}
     try:
-        return await _run_limited(run, PREWARM_TIMEOUT_S)
+        return await _run_limited(run, PREWARM_TIMEOUT_S,
+                                  long=is_long_trip(body.origin.coordinate(), body.destination.coordinate()))
     except CoverageError as error:
         raise _coverage_http(error) from error
     except GraphTooLargeError as error:

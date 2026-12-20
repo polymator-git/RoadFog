@@ -34,7 +34,9 @@ function reduce(state: JourneyState, action: Action): JourneyState {
   switch (action.type) {
     case 'screen': {
       // The browser's back and forward buttons can ask for a result that is gone.
-      const lost = (action.screen === 'trip' && state.phase === 'idle') || (action.screen === 'playback' && state.phase !== 'done')
+      const lost =
+        (action.screen === 'trip' && state.phase === 'idle') ||
+        ((action.screen === 'playback' || action.screen === 'navigate') && state.phase !== 'done')
       const screen = lost ? (hasPlaces(state.form) ? 'plan' : 'home') : action.screen
       return { ...state, screen, target: action.target ?? state.target, tryDeparture: null }
     }

@@ -17,6 +17,7 @@ const ERRORS: Record<ApiErrorKind, { title: string; help: string }> = {
   no_forecast_model: { title: 'No fog forecast on this server', help: 'Routes can’t be compared without one. Ask whoever runs the server to turn a fog model on.' },
   invalid: { title: 'The server didn’t accept this trip', help: 'Check the places and times, then try again.' },
   server: { title: 'The routing server had a problem', help: 'Your trip is still here. Try again in a moment.' },
+  not_found: { title: 'The routing server lost this trip', help: 'Your trip is still here. Try again in a moment.' },
 }
 
 const EMPTY: Record<string, { title: string; help: string }> = {

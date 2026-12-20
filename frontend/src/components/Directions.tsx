@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { tripTitle } from '../lib/describe'
 import { clockOf, clockSince, distance, duration } from '../lib/time'
 import { useJourney, type PickTarget } from '../state/journeyContext'
+import { useNavigation } from '../state/navigationContext'
 import { Icon } from './Icon'
 import './directions.css'
 
@@ -92,6 +93,7 @@ function reveal(id: string) {
 /** One filled button, then everything else in tonal pills that slide off the edge. */
 export function RouteActions() {
   const { screen, trip, selected, view, go, setSnap } = useJourney()
+  const navigation = useNavigation()
   const [copied, setCopied] = useState(false)
   if (!selected || !view) return null
   const { departure, arrival, drive_s, length_m } = selected.api
@@ -119,6 +121,14 @@ export function RouteActions() {
           <Icon name="play" /> Play forecast
         </button>
       )}
+      {navigation.canUseGps && (
+        <button type="button" className="second-button" onClick={() => navigation.start('gps')}>
+          <Icon name="locate" /> Navigate
+        </button>
+      )}
+      <button type="button" className="second-button" onClick={() => navigation.start('simulated')}>
+        <Icon name="car" /> Simulate drive
+      </button>
       <button type="button" className="second-button" onClick={() => open('departure')}>
         <Icon name="clock" /> Leave {clockOf(departure)}
       </button>

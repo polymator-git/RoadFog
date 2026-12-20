@@ -5,6 +5,7 @@ from unittest.mock import patch
 from pathfinding.forecast import FogPrediction, PredictionQuery
 from pathfinding.environment import OpenMeteoPredictionProvider
 from pathfinding.prediction import PredictionExposureEvaluator
+from pathfinding.speed import VisibilitySpeedModel
 from pathfinding.travel_time import FreeFlowTravelTime, VisibilityTravelTime
 from pathfinding.schemas import Coordinate, EdgeId, RoadEdge, RoadNode
 from main import app
@@ -22,7 +23,7 @@ class PathfindingIntegrationTests(unittest.TestCase):
     def test_visibility_reduces_effective_speed(self):
         edge = RoadEdge(EdgeId(1, 2, 0), 1_000, (Coordinate(28.6, 77.2), Coordinate(28.61, 77.21)), "primary", tags={"maxspeed": "80"})
         free = FreeFlowTravelTime()
-        model = VisibilityTravelTime(free, PredictionExposureEvaluator(FakeProvider(500)))
+        model = VisibilityTravelTime(free, PredictionExposureEvaluator(FakeProvider(500)), VisibilitySpeedModel())
         when = datetime(2026, 12, 19, tzinfo=timezone.utc)
         self.assertAlmostEqual(model.traversal_seconds(edge, when), free.traversal_seconds(edge, when) / 0.55)
 

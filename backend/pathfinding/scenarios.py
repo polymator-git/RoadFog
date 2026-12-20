@@ -85,6 +85,10 @@ class ScenarioFogProvider:
         found = [p.visibility_m for p in self.patches if p.covers(point, hours)]
         return min(found, default=CLEAR_M)
 
+    def least_visibility_m(self) -> float:
+        """No point at any time is foggier than this (see VisibilityTravelTime)."""
+        return min((p.visibility_m for p in self.patches), default=CLEAR_M)
+
     def predict_batch(self, queries: Sequence[PredictionQuery]) -> list[FogPrediction]:
         return [FogPrediction(q.time, SOURCE, visibility_m=self.visibility(Coordinate(q.lat, q.lon), q.time),
                               coverage="forecast") for q in queries]
@@ -208,4 +212,7 @@ def register_demo_scenarios() -> None:
         evaluator.scenario_info = describe(scenario, patches, start, spec.scenario_snapshot)
         return evaluator
 
-    register_exposure_model(MODEL_NAME, factory, synthetic=True)
+    from .travel_time import speed_hook_from_env
+
+    # The simulated fog slows traffic exactly as a forecast's would.
+    register_exposure_model(MODEL_NAME, factory, synthetic=True, travel_time=speed_hook_from_env())

@@ -136,6 +136,9 @@ class SearchContext:
         self._exposure: dict[tuple, float | None] = {}
         self._exposure_limit = exposure_cache_limit
         self._cost_between = getattr(exposure, "cost_between", None)
+        # Fog risk counted on free-flow seconds (VisibilityTravelTime.risk_basis).
+        self._risk_seconds = (travel_time.risk_seconds if getattr(travel_time, "risk_basis", "time") == "distance"
+                              else None)
         share = getattr(travel_time, "share", None)
         if share is not None:
             share(graph)
@@ -295,10 +298,15 @@ class SearchContext:
         except KeyError:
             pass
         self.stats.exposure_calls += 1
+        weight = self._risk_seconds(edge, a, b, seconds) if self._risk_seconds is not None else None
         if self._cost_between is not None:
-            cost, _ = self._cost_between(edge, self.at(t), self.at(t + seconds), a, b)
+            cost, _ = (self._cost_between(edge, self.at(t), self.at(t + seconds), a, b) if weight is None
+                       else self._cost_between(edge, self.at(t), self.at(t + seconds), a, b, weight))
         else:
-            estimate: ExposureEstimate = self.exposure.evaluate(edge, self.at(t), self.at(t + seconds), a, b)
+            estimate: ExposureEstimate = (self.exposure.evaluate(edge, self.at(t), self.at(t + seconds), a, b)
+                                          if weight is None else
+                                          self.exposure.evaluate(edge, self.at(t), self.at(t + seconds), a, b,
+                                                                 weight_s=weight))
             cost = estimate.cost if estimate.status == "ok" else None
         if len(self._exposure) < self._exposure_limit:
             self._exposure[key] = cost

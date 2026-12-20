@@ -41,9 +41,10 @@ class FixtureExposureProvider:
 
 
 def visibility_travel(provider, spacing_m=1_000, slot_s=900.0):
-    """Free flow slowed by ``provider``'s visibility on a fine lattice."""
+    """Free flow slowed by ``provider``'s visibility on a fine lattice, by the
+    step table: these tests are about integrating speeds that change."""
     field = PredictionExposureEvaluator(provider, cell_deg=0.005, slot_s=slot_s, block_cells=1, block_slots=1)
-    return VisibilityTravelTime(FreeFlowTravelTime(), field, spacing_m=spacing_m)
+    return VisibilityTravelTime(FreeFlowTravelTime(), field, VisibilitySpeedModel(), spacing_m=spacing_m)
 
 
 class SatelliteAndTimeDependentTests(unittest.TestCase):

@@ -1,6 +1,9 @@
 import { demoFogPatches } from '../lib/demoFog'
 import { ApiError, errorFromBody } from './errors'
-import type { FogPatch, ForecastFieldResponse, LatLon, OptimizeRequest, OptimizeResponse, RoutingStatus, ScenarioCatalogue } from './types'
+import type {
+  FogPatch, ForecastFieldResponse, LatLon, NavigationFix, NavigationStart, NavigationStarted, NavigationUpdate,
+  OptimizeRequest, OptimizeResponse, RoutingStatus, ScenarioCatalogue,
+} from './types'
 
 export interface Plan {
   response: OptimizeResponse
@@ -20,6 +23,14 @@ export interface RoutingClient {
   weather(area: [number, number, number, number], start: string, end: string, signal: AbortSignal): Promise<ForecastFieldResponse>
   /** The simulated fog scenarios the server can route through, if any. */
   scenarios?(signal: AbortSignal): Promise<ScenarioCatalogue>
+  navigation?: NavigationApi
+}
+
+/** Trip monitoring on the server: it checks positions against the route and replans. */
+export interface NavigationApi {
+  start(body: NavigationStart): Promise<NavigationStarted>
+  location(sessionId: string, fix: NavigationFix): Promise<NavigationUpdate>
+  stop(sessionId: string): Promise<void>
 }
 
 // Same-origin /api by default (Vite dev server, Vercel). A host without a
@@ -28,6 +39,8 @@ export interface RoutingClient {
 const BASE = `${(import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '')}/api/v1`
 /** The server answers within time_budget_s + 10 s; allow a little more for the network. */
 const GRACE_MS = 15_000
+/** The server's own default search budget, which a navigation replan uses. */
+const TIME_BUDGET_MS = 60_000
 
 async function request<T>(path: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(timeoutMs)
@@ -109,6 +122,15 @@ export function createHttpClient(): RoutingClient {
     },
     scenarios(signal) {
       return request<ScenarioCatalogue>('/demo/scenarios', {}, 10_000, signal)
+    },
+    navigation: {
+      start: (body) => request<NavigationStarted>('/navigation/start', post(body), 20_000),
+      // A replan from here can take a full search.
+      location: (id, fix) =>
+        request<NavigationUpdate>(`/navigation/${encodeURIComponent(id)}/location`, post(fix), TIME_BUDGET_MS + GRACE_MS),
+      stop: async (id) => {
+        await request(`/navigation/${encodeURIComponent(id)}`, { method: 'DELETE' }, 10_000).catch(() => undefined)
+      },
     },
     prewarm(origin, destination) {
       // Only speeds up the next search, so a failure here is not worth reporting.

@@ -79,6 +79,8 @@ export interface ApiSegment {
   exposure: number | null
   exposure_status: ExposureStatus
   geometry_start: number
+  /** The same stretch at free flow; less than duration_s where forecast fog slows driving. */
+  free_flow_s?: number | null
   /** Only from models with a point forecast. */
   predicted_visibility_m?: number | null
   /** Band of the visibility scale (IMD fog categories) or `unknown`. */
@@ -219,6 +221,8 @@ export interface ApiRoute {
   arrival: string
   wait_s: number
   drive_s: number
+  /** Seconds the forecast fog adds to the drive by slowing it; 0 at free flow. */
+  fog_delay_s?: number | null
   total_s: number
   length_m: number
   exposure: { value: number | null; status: ExposureStatus; units: string; synthetic: boolean }
@@ -338,4 +342,58 @@ export interface RoutingStatus {
   default_exposure_model: string
   synthetic_exposure_models: string[]
   synthetic_exposure_allowed: boolean
+}
+
+// --- navigation (/api/v1/navigation) ---
+
+export interface NavigationStart {
+  route: OptimizeRequest
+  /** Positions that do not come from a real receiver. Every answer repeats it. */
+  simulated: boolean
+  /** [lat, lon] of the route already chosen: followed without planning. */
+  follow: [number, number][]
+  /** Replan every few minutes for a newer forecast, even on the road. */
+  refresh_forecast: boolean
+}
+
+export interface NavigationStarted {
+  session_id: string
+  simulated: boolean
+  following: 'given' | 'planned'
+  warning: string | null
+}
+
+export interface NavigationFix {
+  lat: number
+  lon: number
+  timestamp: string
+  accuracy_m?: number | null
+  heading_deg?: number | null
+  speed_mps?: number | null
+  force_reroute?: boolean
+}
+
+export type NavigationReason =
+  | 'on_route'
+  | 'off_route_unconfirmed'
+  | 'off_route_retry_pending'
+  | 'poor_accuracy'
+  | 'out_of_order_position'
+  | 'refresh_interval_not_reached'
+  | 'replan_in_progress'
+  | 'off_route'
+  | 'forced'
+  | 'forecast_refresh'
+  | `replan_failed: ${string}`
+
+export interface NavigationUpdate {
+  session_id: string
+  simulated: boolean
+  rerouted: boolean
+  reason: NavigationReason
+  /** The new plan when rerouted. */
+  remaining_route: OptimizeResponse | null
+  off_route_fixes: number
+  distance_from_route_m?: number
+  off_route_threshold_m?: number
 }

@@ -106,11 +106,18 @@ def out_of_reach(context, origins, destinations, horizon_s: float) -> bool:
 
 
 class Conditions:
-    """Least exposure per second and best speed factor per road and time window.
+    """Least exposure per second and best speed limit per road and time window.
 
     Holds range minima over the forecast's time slots (a sparse table), so any
     window of any length is two lookups. Outside the loaded slots nothing is
-    known: no exposure, full speed."""
+    known: no exposure, full speed.
+
+    Speeds are kept as the speed model's ``inverse`` of its limit (``speed.py``),
+    least over a group's cells: the best limit any of them allows. ``slowness``
+    turns it into the least slowness of a chain of roads: for a speed cap,
+    ``max(1, average free-flow speed / cap)``, since a chain of roads of
+    lengths ``l_i`` and free-flow speeds ``v_i`` takes ``sum l_i / min(v_i, c)
+    >= max(sum l_i / v_i, sum l_i / c)``."""
 
     def __init__(self, context, arrays: GraphArrays):
         field, travel = context.exposure, context.travel_time
@@ -120,17 +127,25 @@ class Conditions:
         self.first_slot, rates, visibility = field.lattice(cells)
         # One unknown slot at either end; every time outside the forecast lands there.
         rates = np.pad(rates, ((0, 0), (1, 1)))
-        if context.travel_time_invariant:
-            factors = np.ones_like(rates)
+        self.model = None if context.travel_time_invariant else travel.speed_model
+        if self.model is None:
+            inverses = np.ones_like(rates)  # free flow: factor 1
         else:
             values, where = np.unique(visibility, return_inverse=True)  # unknown visibility is nan
-            factor = np.array([travel.fastest_factor(None if math.isnan(v) else v) for v in values.tolist()])
-            factors = np.pad(factor[where].reshape(visibility.shape), ((0, 0), (1, 1)), constant_values=1.0)
+            inverse = np.array([self.model.inverse(travel.limit_of(None if math.isnan(v) else v))
+                                for v in values.tolist()])
+            neutral = self.model.inverse(self.model.NEUTRAL)
+            inverses = np.pad(inverse[where].reshape(visibility.shape), ((0, 0), (1, 1)), constant_values=neutral)
         number = {cell: i for i, cell in enumerate(cells)}
         members = [[number[c] for c in cells] for cells in groups]
         self.rate = self._table(np.array([rates[m].min(axis=0) for m in members]))
-        self.slowness = self._table(np.array([1.0 / factors[m].max(axis=0) for m in members]))  # 1 / best factor
+        self.inverse = self._table(np.array([inverses[m].min(axis=0) for m in members]))
         self.slots = rates.shape[1]
+
+    def slowness(self, inverse: np.ndarray, speed: np.ndarray) -> np.ndarray:
+        """Least slowness of chains of average free-flow ``speed`` (m/s) under the
+        best limit ``inverse``."""
+        return inverse if self.model is None else self.model.slowness(speed, inverse)
 
     @staticmethod
     def _table(values: np.ndarray) -> np.ndarray:
@@ -318,6 +333,10 @@ class Windows:
         if "conditions" not in shared:
             shared["conditions"] = Conditions(context, arrays)
         self.conditions = shared["conditions"]
+        # Average free-flow speed of each chain, for speed caps.
+        self.speed = chains.metres / np.maximum(chains.free, 1e-12)
+        self.by_distance = (not context.travel_time_invariant
+                            and getattr(context.travel_time, "risk_basis", "time") == "distance")
 
         tail, head = chains.tail, chains.head
         # ``reach``: earliest arrival per node. ``left``: least seconds to the destination.
@@ -332,7 +351,7 @@ class Windows:
         for _ in range(ROUNDS):
             enter, leave = reach[tail], horizon_s - left[head]
             closed = ~self.open | ~(enter <= leave + 2 * CLOCK_S)
-            slowness = self._best(self.conditions.slowness, enter, leave, closed)
+            slowness = self._slowness(enter, leave, closed)
             slowness = np.where(closed, np.inf, slowness)
             seconds = np.where(closed, np.inf, self.free * slowness)
             reach, left = self._reach(seconds, slowness), self._left(seconds, slowness)
@@ -371,11 +390,22 @@ class Windows:
         enter, leave = np.where(closed, 0.0, enter), np.where(closed, 0.0, leave)
         return c.best(table, self.chains.group, c.slot(self.departs + enter), c.slot(self.departs + leave))
 
+    def _slowness(self, enter, leave, closed):
+        inverse = self._best(self.conditions.inverse, enter, leave, closed)
+        return self.conditions.slowness(inverse, self.speed)
+
     def _price(self, enter, leave, closed):
         """``(least exposure per second, least seconds)`` per road; the minimum of
-        each over the window, so their product bounds the exposure."""
+        each over the window, so their product bounds the exposure.
+
+        With fog risk on free-flow seconds (``risk_basis="distance"``) the
+        exposure is the rate times the free-flow seconds, so the rate is
+        divided by the least slowness: their product is then exactly that."""
         rate = self._best(self.conditions.rate, enter, leave, closed)
-        seconds = self.free * self._best(self.conditions.slowness, enter, leave, closed) - TICK_S * self.chains.roads
+        slowness = self._slowness(enter, leave, closed)
+        if self.by_distance:
+            rate = rate / slowness
+        seconds = self.free * slowness - TICK_S * self.chains.roads
         return rate, np.maximum(seconds, 0.0)
 
     def band(self, arrival: float):

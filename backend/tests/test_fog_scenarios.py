@@ -31,6 +31,7 @@ from pathfinding.schemas import Closure, Coordinate, EdgeId, RoadEdge, RoadNode,
 from pathfinding.search.context import SearchContext
 from pathfinding.search.reference import exhaustive_time_dependent
 from pathfinding.search.time_dependent import search_route
+from pathfinding.speed import VisibilitySpeedModel
 from pathfinding.travel_time import FreeFlowTravelTime, VisibilityTravelTime
 from test_static_search import random_graph
 from test_time_dependent import CAR, DEPART, FREE
@@ -236,7 +237,7 @@ def test_visibility_changes_while_on_a_long_road():
     line = [(LAT, LON), (LAT, LON + 20 * KM)]
     graph = network([(0, 1, line, 60, {}), (1, 2, [line[1], (LAT, LON + 21 * KM)], 60, {})])
     field = forecast(lambda lat, lon, m: DENSE if m >= 4 else CLEAR, graph)
-    travel = VisibilityTravelTime(FREE, field, spacing_m=250)
+    travel = VisibilityTravelTime(FREE, field, VisibilitySpeedModel(), spacing_m=250, risk_basis="time")
     edge = graph.edges[EdgeId(0, 1, 0)]
     speed, slow = FREE.speed_kph(edge)[0] / 3.6, travel.speed_model.factor(DENSE)
     seconds = travel.traversal_seconds(edge, DEPART)

@@ -28,6 +28,7 @@ of its own, so identities never clash between levels.
 """
 
 import json
+import os
 import sqlite3
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -197,9 +198,14 @@ class RegionalGraphProvider:
     Opens a connection per call, so one instance is safe to share.
     """
 
-    def __init__(self, path: Path | str, *, max_segments: int = 1_500_000):
+    # Candidate segments one corridor may read. 700,000 keeps a corridor graph
+    # near 0.6 GB on the 2 GB task; every trip under api.MAX_TRIP_KM needs at most
+    # about 460,000 at its first (narrowest) corridor, so only wider retries hit it.
+    DEFAULT_MAX_SEGMENTS = int(os.environ.get("FOGROUTE_MAX_SEGMENTS", "700000"))
+
+    def __init__(self, path: Path | str, *, max_segments: int | None = None):
         self.path = Path(path)
-        self.max_segments = max_segments
+        self.max_segments = self.DEFAULT_MAX_SEGMENTS if max_segments is None else max_segments
         with closing(connect_readonly(self.path)) as conn:
             self.meta = _meta(conn, self.path)
             index = np.array(conn.execute("SELECT id, roads FROM block_index ORDER BY id").fetchall(), np.int64)
@@ -232,7 +238,9 @@ class RegionalGraphProvider:
             probe(self.path.parent)
             raise
 
-    def _load(self, origin, destination, spec) -> RoadGraph:
+    def _plan_blocks(self, origin, destination, spec):
+        """Cells, their ranks and levels, the stored blocks to read, and how
+        many road segments those blocks hold: all from the index, no road read."""
         cells, ranks = corridor_cells(origin, destination, spec)
         # Near an end every road may matter; elsewhere only what the cell's rank asks for.
         levels = np.array([level_for(r) for r in range(LEVELS[0].max_rank + 1)])[ranks]
@@ -244,13 +252,21 @@ class RegionalGraphProvider:
         place = np.searchsorted(self._blocks, wanted)
         known = place < len(self._blocks)
         known[known] = self._blocks[place[known]] == wanted[known]
-        total = int(self._counts[place[known]].sum())
+        return cells, ranks, levels, wanted[known], int(self._counts[place[known]].sum())
+
+    def candidate_segments(self, origin: Coordinate, destination: Coordinate, spec: CorridorSpec) -> int:
+        """Road segments a corridor would read (an upper bound on its size),
+        counted from the block index in milliseconds, before anything is loaded."""
+        return self._plan_blocks(origin, destination, spec)[-1]
+
+    def _load(self, origin, destination, spec) -> RoadGraph:
+        cells, ranks, levels, blocks, total = self._plan_blocks(origin, destination, spec)
         if total > self.max_segments:
             raise GraphTooLargeError(f"{total} candidate segments exceed the cap of {self.max_segments}")
 
         with closing(connect_readonly(self.path)) as conn, ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(self._take, data, int(b) >> 48, cells, levels, ranks, origin, destination, spec)
-                    for b in wanted[known].tolist()
+                    for b in blocks.tolist()
                     for (data,) in conn.execute("SELECT data FROM blocks WHERE id = ?", (b,))]
             parts = [job.result() for job in jobs]
         return self._build(parts, spec, spec.buffer_m(haversine_m(origin, destination)))
